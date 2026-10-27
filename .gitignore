@@ -1,0 +1,63 @@
+# Gradle / build output
+.gradle/
+build/
+*/build/
+# Chi ignore out/, bin/ o ROOT va root cua module — KHONG match package nhu port/out
+/out/
+/*/out/
+/bin/
+/*/bin/
+*.class
+!gradle/wrapper/gradle-wrapper.jar
+.kotlin/
+*.hprof
+service.err
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.project
+.classpath
+.factorypath
+.sts4-cache/
+nbproject/
+
+# Local config / secrets
+.env
+.env.*
+!.env.example
+application-local.yml
+application-local.yaml
+application-local.properties
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+docker-compose.override.yml
+compose.override.yaml
+*.session-id.txt
+
+# AI assistant local config
+.claude/
+CLAUDE.local.md
+.opencode/
+.codegraph/
+
+# Logs & temp
+logs/
+*.log
+*.tmp
+*.swp
+*~
+HELP.md
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini

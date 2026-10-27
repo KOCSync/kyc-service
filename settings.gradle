@@ -1,0 +1,8 @@
+rootProject.name = 'kyc-service'
+
+// Hexagonal modules:
+//   core  - domain + application (use cases, ports). Pure Java, khong phu thuoc framework.
+//   api   - inbound adapters: REST controllers, DTO, security filter chain.
+//   infra - outbound adapters: JPA/PostgreSQL (kyc_db), Didit gateway.
+//   apps  - Spring Boot entrypoint, wiring use case beans, application.yml.
+include 'core', 'api', 'infra', 'apps'
