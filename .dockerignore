@@ -1,0 +1,9 @@
+.git
+.gitignore
+.gradle/
+build/
+*.md
+README.*
+.env*
+**/test/
+**/resources/static/

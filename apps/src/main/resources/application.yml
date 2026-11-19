@@ -1,31 +1,29 @@
 server:
-  port: 8088
+  port: ${SERVER_PORT:8088}
 
 spring:
   application:
     name: kyc-service
 
   datasource:
-    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/kyc_db}
-    username: ${SPRING_DATASOURCE_USERNAME:influencer}
-    password: ${SPRING_DATASOURCE_PASSWORD:influencer123}
-    driver-class-name: org.postgresql.Driver
-    hikari:
-      maximum-pool-size: 5
-      minimum-idle: 1
-      connection-timeout: 5000
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/kyc_db}
+    username: ${DB_USERNAME:influencer}
+    password: ${DB_PASSWORD:influencer123}
 
   jpa:
     open-in-view: false
     hibernate:
-      # Service moi (kyc_db) -> update tu tao bang/cot; khong validate duoc schema trong.
-      ddl-auto: update
+      ddl-auto: none
+      jdbc:
+        time_zone: UTC
     show-sql: false
     properties:
       hibernate:
         format_sql: true
 
-  # Multipart cho POST /kyc/verify (CCCD <=10MB/anh + selfie <=5MB — theo limit Didit).
+  liquibase:
+    enabled: ${LIQUIBASE_ENABLED:false}
+
   servlet:
     multipart:
       max-file-size: 12MB
@@ -35,22 +33,15 @@ app:
   security:
     jwk-set-uri: ${JWK_SET_URI:http://localhost:8081/.well-known/jwks.json}
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
-  # Didit KYC — Standalone APIs (ID Verification + Face Match), guard trong
-  # DiditProperties: api-key rong/ngan hon 16 ky tu -> fail-fast.
-  #   Gia tri local dat trong start-kyc.bat (DIDIT_API_KEY) — khong dat trong repo.
   didit:
     base-url: ${DIDIT_BASE_URL:https://verification.didit.me}
     api-key: ${DIDIT_API_KEY:}
-  # Secret RIENG cua kyc (verifier InternalKycController) — moi service 1 env.
   internal:
     secret: ${KYC_INTERNAL_SECRET:}
-  # HMAC key doi chieu CCCD khai bao (tax, lay tu koc) vs CCCD da verify (Didit).
   kyc:
     document-hmac-key: ${KYC_DOCUMENT_HMAC_KEY:}
-  # koc-service de kyc goi internal lay tax hash (khong lay plaintext).
   koc:
     base-url: ${KOC_BASE_URL:http://localhost:8087}
-    # Secret CUA koc-service — KocTaxIdHashAdapter gui khi goi koc.
     internal-secret: ${KOC_INTERNAL_SECRET:}
 
 management:

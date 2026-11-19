@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261119140000-create-table-kyc_verifications" author="PhamPhucThien">
+        <preConditions onFail="MARK_RAN">
+            <not><tableExists tableName="kyc_verifications"/></not>
+        </preConditions>
+        <comment>KYC verification sessions (Didit). koc_id = koc-service koc_profiles.id (khong FK).</comment>
+
+        <sql>
+            CREATE TABLE kyc_verifications (
+                id                 uuid          NOT NULL,
+                koc_id             uuid          NOT NULL,
+                session_id         varchar(64)   NOT NULL,
+                status             varchar(32)   NOT NULL,
+                verification_url   text,
+                expires_at         timestamp,
+                decision_summary   text,
+                last_event_id      varchar(64),
+                document_hash      varchar(128),
+                face_reference     text,
+                created_at         timestamp     NOT NULL,
+                updated_at         timestamp     NOT NULL,
+                CONSTRAINT pk_kyc_verifications PRIMARY KEY (id),
+                CONSTRAINT uk_kyc_verifications_koc_id UNIQUE (koc_id),
+                CONSTRAINT uk_kyc_verifications_session_id UNIQUE (session_id)
+            );
+            CREATE INDEX idx_kyc_verifications_session_id ON kyc_verifications (session_id);
+            CREATE INDEX idx_kyc_verifications_koc_id ON kyc_verifications (koc_id);
+        </sql>
+
+        <rollback>
+            <sql>DROP TABLE kyc_verifications;</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>
