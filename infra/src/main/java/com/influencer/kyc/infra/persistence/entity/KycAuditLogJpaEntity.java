@@ -50,6 +50,19 @@ public class KycAuditLogJpaEntity {
     @Column(name = "occurred_at", nullable = false)
     private LocalDateTime occurredAt;
 
+    // Audit (append-only: updated_* = created_*; *_by = actor, null = system)
+    @Column(name = "created_at")
+    private LocalDateTime createdAt;
+
+    @Column(name = "created_by")
+    private UUID createdBy;
+
+    @Column(name = "updated_at")
+    private LocalDateTime updatedAt;
+
+    @Column(name = "updated_by")
+    private UUID updatedBy;
+
     protected KycAuditLogJpaEntity() {
     }
 
@@ -64,6 +77,10 @@ public class KycAuditLogJpaEntity {
         entity.actorId = log.getActorId();
         entity.payloadSummary = log.getPayloadSummary();
         entity.occurredAt = LocalDateTime.ofInstant(log.getOccurredAt(), ZoneOffset.UTC);
+        entity.createdAt = LocalDateTime.now(ZoneOffset.UTC);
+        entity.createdBy = log.getActorId();
+        entity.updatedAt = entity.createdAt;
+        entity.updatedBy = entity.createdBy;
         return entity;
     }
 }

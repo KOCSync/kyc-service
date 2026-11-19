@@ -65,8 +65,15 @@ public class KycVerificationJpaEntity {
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
+    /** Người tạo/sửa — kyc chỉ có API nội bộ (không JWT user) nên null = system. */
+    @Column(name = "created_by")
+    private UUID createdBy;
+
     @Column(name = "updated_at", nullable = false)
     private LocalDateTime updatedAt;
+
+    @Column(name = "updated_by")
+    private UUID updatedBy;
 
     protected KycVerificationJpaEntity() {
     }
