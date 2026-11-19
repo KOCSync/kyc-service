@@ -1,7 +1,7 @@
 FROM gradle:8.10.1-jdk21 AS build
 WORKDIR /app
 COPY . .
-RUN chmod +x ./gradlew && ./gradlew :apps:bootJar --no-daemon
+RUN sh ./gradlew :apps:bootJar --no-daemon
 
 FROM eclipse-temurin:21-jre
 WORKDIR /app
