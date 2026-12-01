@@ -55,4 +55,6 @@ public interface DiditGatewayPort {
     IdVerificationResult verifyIdDocument(byte[] frontImage, byte[] backImage);
 
     FaceMatchResult matchFace(byte[] selfieImage, String refPortraitBase64);
+
+    FaceMatchResult checkLiveness(byte[] selfieImage);
 }

@@ -45,7 +45,7 @@ public class KycSessionService implements ManageKycSessionUseCase, GetKycQuery {
     private static final String FEATURE_FACE = "face_matches";
 
     /** Thứ tự feature trong decisionSummary (2 key theo yêu cầu KYC: ID + Face Match). */
-    private static final List<String> FEATURE_KEYS = List.of(FEATURE_IDV, FEATURE_FACE);
+    private static final List<String> FEATURE_KEYS = List.of(FEATURE_IDV, "passive_liveness", FEATURE_FACE);
 
     private final KycSessionRepositoryPort kycSessionRepository;
     private final KycAuditLogPort auditLog;
@@ -149,6 +149,15 @@ public class KycSessionService implements ManageKycSessionUseCase, GetKycQuery {
                     verification.getStatus().name(), verification.getStatus().name(), actorId,
                     "{\"reason\":\"face_reference_not_detected\"}", now));
         } else {
+            FaceMatchResult liveness = didit.checkLiveness(selfie);
+            if (!APPROVED.equals(liveness.status()) && !DECLINED.equals(liveness.status())) {
+                throw new DiditException("Liveness chưa có kết quả xác minh hợp lệ");
+            }
+            features.add(new FeatureOutcome("passive_liveness", liveness.status(),
+                    liveness.score() == null ? null : liveness.score().intValue(), null));
+            if (!APPROVED.equals(liveness.status())) {
+                return new DecisionSnapshot(DECLINED, features, idv.documentNumber());
+            }
             FaceMatchResult fm = didit.matchFace(selfie, refBase64);
             if (!APPROVED.equals(fm.status()) && !DECLINED.equals(fm.status())) {
                 throw new DiditException(

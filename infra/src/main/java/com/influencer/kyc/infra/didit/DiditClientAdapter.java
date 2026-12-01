@@ -103,6 +103,23 @@ public class DiditClientAdapter implements DiditGatewayPort {
         return new FaceMatchResult(status, doubleOrNull(fm, "score"), warnings(fm));
     }
 
+    @Override
+    public FaceMatchResult checkLiveness(byte[] selfieImage) {
+        if (selfieImage == null || selfieImage.length == 0) {
+            throw new DiditException("Thiếu ảnh selfie để kiểm tra người thật");
+        }
+        JsonNode result = parse(postForm("/v3/passive-liveness/", builder -> {
+                builder.part("user_image", multipartFile(selfieImage, "selfie.jpg"));
+                builder.part("save_api_request", "false");
+            }),
+                "passive-liveness/").path("liveness");
+        String status = textOrNull(result, "status");
+        if (!"Approved".equals(status) && !"Declined".equals(status)) {
+            throw new DiditException("Liveness không trả kết quả xác minh hợp lệ");
+        }
+        return new FaceMatchResult(status, doubleOrNull(result, "score"), warnings(result));
+    }
+
     private static byte[] decodeBase64(String base64) {
         try {
             return Base64.getDecoder().decode(base64);

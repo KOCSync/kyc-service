@@ -64,6 +64,22 @@ class KycSessionServiceVerifyTest {
     // --- gộp kết quả 2 standalone call ---
 
     @Test
+    void failedLivenessDeclinesKycBeforeFaceMatch() {
+        didit.livenessStatus = "Declined";
+        verify();
+        assertThat(verification.getStatus()).isEqualTo(KycStatus.DECLINED);
+        assertThat(didit.faceCalls).isZero();
+        assertThat(verification.getDecisionSummary()).contains("passive_liveness");
+    }
+
+    @Test
+    void unknownLivenessDoesNotApproveKyc() {
+        didit.livenessStatus = "In Review";
+        assertThatThrownBy(this::verify).isInstanceOf(DiditException.class);
+        assertThat(verification.getStatus()).isNotEqualTo(KycStatus.APPROVED);
+    }
+
+    @Test
     void bothApproved_appliesApproved_auditsTransition_savesHash() {
         verify();
 
@@ -230,6 +246,10 @@ class KycSessionServiceVerifyTest {
     }
 
     private static final class FakeDidit implements DiditGatewayPort {
+        String livenessStatus = "Approved";
+        @Override public FaceMatchResult checkLiveness(byte[] selfie) {
+            return new FaceMatchResult(livenessStatus, 99.0, List.of());
+        }
         String idvStatus = "Approved";
         String documentNumber = "012345678901";
         String portrait = "cG9ydHJhaXQ="; // base64
