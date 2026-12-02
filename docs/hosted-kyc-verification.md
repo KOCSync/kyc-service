@@ -122,6 +122,26 @@ therefore returns 503 rather than acknowledging an update that has not been stor
 Production acceptance criteria remain **unverified/not met** until log access,
 deployment/migration confirmation and an actual KOC-bound provider round trip.
 
+## Startup constructor-binding hotfix
+
+The deployed log supplied after release bcf7e19 identified a concrete startup failure:
+HostedKycProperties had an overload plus a canonical record constructor, without an
+explicit constructor-binding annotation. Spring attempted JavaBean/default-constructor
+instantiation and failed with NoSuchMethodException. Earlier component/HTTP tests
+constructed this record directly and therefore missed configuration binding.
+
+Marked the canonical constructor with @ConstructorBinding. Four always-run Spring
+context tests cover Sandbox binding, disabled settings, successful live binding and
+the required live document HMAC key. The Sandbox/disabled tests reproduced the exact
+startup failure before the fix. Test-only configuration classes now use
+@TestConfiguration so application component scanning excludes them.
+
+Added an opt-in full KycApplication startup test against isolated PostgreSQL, applying
+the complete migration changelog and starting the HTTP server under /kyc. Health
+returned 200. The full suite passed 57 tests (apps 36/core 21), no failures/errors/skips,
+and bootJar built successfully. No secret, signature policy or environment setting
+was changed. Production rollout and provider E2E still require separate confirmation.
+
 ## Remaining external verification
 
 Deploy the reviewed hosted-service/facade code and both migrations through the team's

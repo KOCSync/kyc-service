@@ -1,6 +1,7 @@
 package com.influencer.kyc.infra.didit;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 @ConfigurationProperties("app.didit.hosted")
 public record HostedKycProperties(boolean enabled, String environment, String applicationId,
@@ -10,6 +11,7 @@ public record HostedKycProperties(boolean enabled, String environment, String ap
                                String workflowId, String webhookSecret, String callbackUrl) {
         this(enabled, environment, applicationId, workflowId, webhookSecret, callbackUrl, "");
     }
+    @ConstructorBinding
     public HostedKycProperties {
         if (enabled && (!"sandbox".equals(environment) && !"live".equals(environment))) {
             throw new IllegalStateException("Configure DIDIT_ENVIRONMENT as sandbox or live");
