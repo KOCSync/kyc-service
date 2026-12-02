@@ -43,6 +43,7 @@ public class SecurityConfig {
             "/v3/api-docs/**",
             "/swagger-ui.html",
             "/actuator/health",
+            "/api/v1/kyc/webhooks/didit",
             // Internal giua services: verify X-Internal-Secret trong controller.
             "/api/v1/internal/**"
     };

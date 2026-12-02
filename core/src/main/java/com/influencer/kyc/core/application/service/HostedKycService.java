@@ -1,0 +1,56 @@
+package com.influencer.kyc.core.application.service;
+
+import com.influencer.kyc.core.application.port.out.HostedKycPort;
+import com.influencer.kyc.core.application.port.out.HostedKycProviderPort;
+import java.time.Clock;
+import java.util.Optional;
+import java.util.UUID;
+
+public class HostedKycService {
+    private final HostedKycPort sessions;
+    private final HostedKycProviderPort provider;
+    private final String environment;
+    private final Clock clock;
+
+    public HostedKycService(HostedKycPort sessions, HostedKycProviderPort provider,
+                            String environment, Clock clock) {
+        if (!"sandbox".equals(environment) && !"live".equals(environment)) {
+            throw new IllegalArgumentException("Invalid KYC environment");
+        }
+        this.sessions = sessions;
+        this.provider = provider;
+        this.environment = environment;
+        this.clock = clock;
+    }
+
+    public Optional<HostedKycPort.Session> get(UUID kocId) {
+        return sessions.find(kocId, environment);
+    }
+
+    public HostedKycPort.Session start(UUID kocId) {
+        var existing = get(kocId);
+        if (existing.isPresent() && !existing.get().canRenew(clock.instant())) {
+            return requireReady(existing.get());
+        }
+        UUID reservation = UUID.randomUUID();
+        boolean reserved = existing.isPresent()
+                ? sessions.renew(kocId, existing.get().reservationId(), reservation, environment, clock.instant())
+                : sessions.reserve(kocId, reservation, environment, clock.instant());
+        if (reserved) {
+            // Keep the reservation if the provider response is lost, preventing duplicate sessions.
+            var created = provider.create(reservation);
+            sessions.attach(reservation, created.sessionId(), created.url(), created.expiresAt());
+        }
+        return requireReady(get(kocId).orElseThrow());
+    }
+
+    private HostedKycPort.Session requireReady(HostedKycPort.Session session) {
+        if (session.sessionId() == null) {
+            throw new IllegalStateException("Phiên KYC đang khởi tạo. Vui lòng kiểm tra lại sau.");
+        }
+        if (session.canRenew(clock.instant())) {
+            throw new IllegalStateException("Phiên KYC đã hết hạn. Vui lòng liên hệ hỗ trợ.");
+        }
+        return session;
+    }
+}

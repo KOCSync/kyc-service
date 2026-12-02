@@ -1,0 +1,131 @@
+# Hosted KYC verification — 2026-12-02
+
+## External environment observations
+
+- Confirmed the Didit application's mode is `sandbox` using the connected application context.
+- Existing webhook destination remains enabled, version v3, at
+  `https://api-ko-sync.io.vn/kyc/api/v1/kyc/webhooks/didit`.
+- No endpoint, signing secret, subscribed event or webhook version was changed.
+- Production health returned HTTP 200. An unsigned webhook probe returned HTTP 401;
+  this alone does not prove the deployed signature handler is the new implementation.
+- A previously authorized tester login succeeded. Reading KYC status returned HTTP 200
+  with NOT_STARTED. Creating a hosted session through the authenticated KOC facade
+  returned HTTP 500 / SYS_001. No authentication tokens were retained or printed.
+- Created one synthetic Sandbox session with the approve scenario solely to exercise
+  delivery. It has no association to a real KOC profile and does not grant real KYC.
+- Didit reported one delivery and one failure, last attempted at
+  2026-12-02T05:27:39.980570Z, with destination health degraded. The connector does not
+  expose the individual delivery's HTTP response details, so its exact cause remains
+  unconfirmed. No manual decision override was performed.
+
+Production end-to-end verification has **not passed**. At the time of these probes,
+the new hosted code was local/unpushed. Publishing a release does not itself prove rollout.
+Deployment, production migration state, runtime logs and production
+database contents could not be inspected because this host has no Kubernetes context.
+The user's reported secret configuration was not changed or assumed absent.
+
+## Real PostgreSQL integration verification
+
+Used PostgreSQL 16.14 in a dedicated temporary cluster on loopback port 55439, with
+16 MB shared buffers. Tests create a random schema, apply both actual Liquibase
+changesets from the service classpath, and drop only that generated schema afterward.
+The test cluster is stopped after verification. No production database is involved.
+
+`HostedKycPostgresIntegrationTest` passes seven tests with no skips:
+
+1. Signed HTTP callback persists approval in the Sandbox row. Exact duplicate returns
+   204 and leaves all database columns unchanged. A live row for the same KOC remains
+   NOT_STARTED. The internal status API returns SANDBOX_APPROVED.
+2. Invalid signature, stale timestamp, wrong application/environment and modified
+   payload return 401 without changing the record.
+3. A V2 signature without the raw signature is accepted and persisted.
+4. A signed unknown session returns 503 without inserting an approval.
+5. Older progress cannot overwrite a final result. Equal-time decline wins over approval.
+6. An expired session is replaced atomically; delayed callbacks for its retired ID are
+   acknowledged without changing the replacement.
+7. Concurrent renewals create exactly one replacement provider session.
+
+The HTTP adapter, signature verification, service, JDBC adapter, Liquibase and
+PostgreSQL are real in these tests. Provider session creation is mocked with synthetic
+identifiers. This is not a successful real-provider production round trip.
+
+Full KYC run passed 45 tests (apps 24, core 21), zero failures/errors/skips.
+Existing KOC and campaign gate tests separately verify that an unfinished/Sandbox
+result cannot open real invitations, and profile binding uses the authenticated user.
+
+To reproduce against a disposable local cluster initialized with role `kyc_e2e`:
+
+```powershell
+$env:KYC_TEST_POSTGRES_URL = 'jdbc:postgresql://127.0.0.1:55439/postgres'
+.\gradlew.bat :apps:test :core:test --max-workers=1 --console=plain
+```
+
+The PostgreSQL test is opt-in and accepts only a loopback JDBC URL. Ordinary test
+runs without this environment variable skip the integration class.
+
+## Incident investigation follow-up
+
+The earlier Session #16 is **not** the result of the failed KOCSync session-create
+request. It was created separately through the connected Didit tool, with synthetic
+delivery-test metadata and no KOCSync reservation/profile binding. Its successful
+creation establishes that this connector can create a Sandbox session; it does not
+validate KOCSync's deployed API key, request mapping or database transaction.
+The decision lookup confirms this session remains Not Started in Sandbox.
+
+Fetched the latest Git refs during investigation. Desired GitOps versions are:
+
+| Service | GitOps image commit | Source behavior at that commit |
+| --- | --- | --- |
+| kyc-service | 10eb14ac09864adde6cead367ff8ddd2367d80a7 | Hosted webhook controller absent; webhook path not publicly matched in Spring Security |
+| koc-service | 83f8f9bc65be27da97e6930f94457ac44d70fd15 | KycController has GET status and multipart verify, no POST hosted session |
+
+This is confirmed **desired-source drift**, not a verified inspection of running
+pod image IDs or ArgoCD sync state. It strongly explains an unsupported facade
+request and rejected unauthenticated provider callbacks. An actual server stack
+trace and the individual delivery HTTP status are still required to establish the
+deployed root cause. The catch-all exception advice can turn framework routing
+exceptions into SYS_001; that remains a hypothesis for this particular request.
+Public OpenAPI probes also returned 500 and did not establish route availability.
+
+No Kubernetes contexts are configured on this host. The GitHub connector returned
+404 for these private repository reads; native authenticated Git fetch succeeded.
+No running pod logs, gateway logs, runtime environment values, Secret contents or
+production constraints/migration history have been accessed. The user has been
+asked for the existing cluster/server access mechanism. No deployment was changed
+before collecting its original logs.
+
+| Requested check | Evidence obtained | Still required on deployed environment |
+| --- | --- | --- |
+| Original SYS_001 stack trace | Observed generic HTTP 500; source advice inspected | Correlated koc-service and kyc-service logs |
+| Didit request/response and Session #16 | Session #16 is the separate connector test; new HTTP contract tests pass | Actual backend reservation/session correlation and upstream status |
+| DTO, transaction, constraints, migrations | Both real changesets and JDBC operations pass against PostgreSQL 16 | Production databasechangelog and session row |
+| Actual webhook HTTP response | Provider aggregate confirms failure; unsigned probe returns 401 | Individual delivery details and gateway/service logs |
+| Security, routing, raw body, HMAC | Actual SecurityFilterChain tests pass with /kyc context and full-payload HMAC | Running image and gateway route confirmation |
+| Runtime Sandbox credentials | Connected application is Sandbox; no credentials modified | Verify runtime key's application and signing-secret match without displaying either |
+| Callback/commit race | PostgreSQL test sends callback inside create before attach: 503, then retry 204 | Real provider receipt after deployment |
+| Deployed commit/environment | Latest desired GitOps versions lack hosted handlers | Pod imageID, ArgoCD state and resolved nonsecret settings |
+| Sandbox separation | Same-KOC live row remains NOT_STARTED after Sandbox approval | Deployed KOC status and invitation/OAuth gate checks |
+
+Added three SecurityFilterChain regression tests, three real HTTP client contract
+tests and one PostgreSQL callback-before-attach test. All 45 original tests still
+pass; the full suite now passes **52 tests** (apps 31/core 21), no failures/errors/skips.
+Provider creation logs now record environment, reservation/session references,
+upstream HTTP status and exception type only. Webhook logs record rejection stage
+or deferred/acknowledged outcome. No raw body, URL, API key, secret or signature is logged.
+
+Signature checks remain full-payload HMAC-SHA256, constant-time comparison and a
+300-second freshness window. No Simple-signature fallback or security bypass was
+added. According to [Didit's webhook contract](https://docs.didit.me/integration/webhooks),
+5xx responses are retried with freshly signed timestamps. The pre-attach path
+therefore returns 503 rather than acknowledging an update that has not been stored.
+
+Production acceptance criteria remain **unverified/not met** until log access,
+deployment/migration confirmation and an actual KOC-bound provider round trip.
+
+## Remaining external verification
+
+Deploy the reviewed hosted-service/facade code and both migrations through the team's
+deployment process. Keep the existing webhook configuration. Confirm session creation
+returns a bound Sandbox session, complete that session, inspect the provider delivery
+response, and verify the production row and KOC status show SANDBOX_APPROVED while
+social verification and real invitation permissions remain locked.

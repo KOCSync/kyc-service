@@ -36,6 +36,14 @@ app:
   didit:
     base-url: ${DIDIT_BASE_URL:https://verification.didit.me}
     api-key: ${DIDIT_API_KEY:}
+    hosted:
+      enabled: ${DIDIT_HOSTED_ENABLED:false}
+      environment: ${DIDIT_ENVIRONMENT:sandbox}
+      application-id: ${DIDIT_APPLICATION_ID:}
+      workflow-id: ${DIDIT_WORKFLOW_ID:}
+      webhook-secret: ${DIDIT_WEBHOOK_SECRET:}
+      document-hmac-key: ${KYC_DOCUMENT_HMAC_KEY:}
+      callback-url: ${DIDIT_CALLBACK_URL:https://ko-sync.io.vn/kyc/complete}
   internal:
     secret: ${KYC_INTERNAL_SECRET:}
   kyc:

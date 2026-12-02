@@ -1,0 +1,95 @@
+package com.influencer.kyc.infra.persistence.adapter;
+
+import com.influencer.kyc.core.application.port.out.HostedKycPort;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.Optional;
+import java.util.UUID;
+
+@Repository
+public class HostedKycAdapter implements HostedKycPort {
+    private final JdbcTemplate jdbc;
+    public HostedKycAdapter(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+
+    @Override
+    public Optional<Session> find(UUID kocId, String environment) {
+        return jdbc.query("""
+                SELECT * FROM hosted_kyc_sessions WHERE koc_id=? AND environment=?
+                """, (row, number) -> new Session(row.getObject("koc_id", UUID.class),
+                row.getObject("reservation_id", UUID.class), row.getString("environment"),
+                row.getString("session_id"), row.getString("verification_url"), row.getString("status"),
+                row.getTimestamp("expires_at") == null ? null : row.getTimestamp("expires_at").toInstant(),
+                row.getString("document_hash")),
+                kocId, environment).stream().findFirst();
+    }
+
+    @Override
+    public boolean reserve(UUID kocId, UUID reservation, String environment, Instant now) {
+        return jdbc.update("""
+                INSERT INTO hosted_kyc_sessions(koc_id,reservation_id,environment,status,created_at)
+                VALUES (?,?,?,'CREATING',?) ON CONFLICT(koc_id,environment) DO NOTHING
+                """, kocId, reservation, environment, Timestamp.from(now)) == 1;
+    }
+
+    @Override
+    public boolean renew(UUID kocId, UUID previousReservation, UUID reservation, String environment, Instant now) {
+        // Compare the reservation and recheck the status under the row lock. Preserve old IDs so
+        // delayed webhooks are acknowledged without changing the replacement session.
+        return jdbc.update("""
+                WITH previous AS MATERIALIZED (
+                    SELECT session_id FROM hosted_kyc_sessions
+                    WHERE koc_id=? AND environment=? AND reservation_id=? AND session_id IS NOT NULL
+                      AND (status IN ('EXPIRED','ABANDONED','KYC_EXPIRED') OR
+                        (status IN ('NOT_STARTED','IN_PROGRESS','AWAITING_USER','RESUBMITTED') AND expires_at <= ?))
+                    FOR UPDATE
+                ), renewed AS (
+                    UPDATE hosted_kyc_sessions s SET reservation_id=?,session_id=NULL,verification_url=NULL,
+                        status='CREATING',status_rank=0,created_at=?,expires_at=NULL,last_event_at=NULL,document_hash=NULL
+                    FROM previous p WHERE s.koc_id=? AND s.environment=? AND s.reservation_id=?
+                    RETURNING p.session_id
+                )
+                INSERT INTO retired_hosted_kyc_sessions(session_id,environment,retired_at)
+                SELECT session_id,?,? FROM renewed
+                """, kocId, environment, previousReservation, Timestamp.from(now), reservation, Timestamp.from(now),
+                kocId, environment, previousReservation, environment, Timestamp.from(now)) == 1;
+    }
+
+    @Override
+    public void attach(UUID reservation, String sessionId, String url, Instant expiresAt) {
+        jdbc.update("""
+                UPDATE hosted_kyc_sessions SET session_id=?,verification_url=?,expires_at=?,status='NOT_STARTED'
+                WHERE reservation_id=? AND session_id IS NULL
+                """, sessionId, url, Timestamp.from(expiresAt), reservation);
+    }
+
+    @Override
+    public boolean update(String sessionId, String environment, String status, Instant eventTime, String documentHash) {
+        int rank = switch (status) {
+            case "IN_PROGRESS" -> 20;
+            case "AWAITING_USER", "RESUBMITTED" -> 30;
+            case "IN_REVIEW" -> 40;
+            case "APPROVED" -> 50;
+            case "DECLINED", "ABANDONED" -> 60;
+            case "EXPIRED", "KYC_EXPIRED" -> 70;
+            default -> 10;
+        };
+        // Ignore duplicate/out-of-order events. Sandbox and live rows cannot update each other.
+        int updated = jdbc.update("""
+                UPDATE hosted_kyc_sessions SET status=?,last_event_at=?,document_hash=?,status_rank=?,
+                    verification_url=CASE WHEN ? IN ('APPROVED','DECLINED','ABANDONED','EXPIRED','KYC_EXPIRED')
+                        THEN NULL ELSE verification_url END
+                WHERE session_id=? AND environment=? AND (last_event_at IS NULL OR last_event_at < ?
+                    OR (last_event_at = ? AND status_rank < ?))
+                  AND (status NOT IN ('APPROVED','DECLINED','ABANDONED','EXPIRED','KYC_EXPIRED')
+                       OR ? IN ('APPROVED','DECLINED','EXPIRED','KYC_EXPIRED'))
+                """, status, Timestamp.from(eventTime), documentHash, rank, status, sessionId, environment,
+                Timestamp.from(eventTime), Timestamp.from(eventTime), rank, status);
+        if (updated == 1) return true;
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM hosted_kyc_sessions WHERE session_id=? AND environment=?
+                    UNION ALL SELECT 1 FROM retired_hosted_kyc_sessions WHERE session_id=? AND environment=?)
+                """, Boolean.class, sessionId, environment, sessionId, environment));
+    }
+}

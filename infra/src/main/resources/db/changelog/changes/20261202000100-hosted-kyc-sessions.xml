@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="20261202000100-hosted-kyc-sessions" author="codex">
+        <preConditions onFail="MARK_RAN">
+            <not><tableExists tableName="hosted_kyc_sessions"/></not>
+        </preConditions>
+        <sql>
+            CREATE TABLE hosted_kyc_sessions (
+                koc_id uuid NOT NULL,
+                environment varchar(16) NOT NULL CHECK (environment IN ('sandbox','live')),
+                reservation_id uuid NOT NULL UNIQUE,
+                session_id varchar(64) UNIQUE,
+                verification_url text,
+                status varchar(32) NOT NULL,
+                status_rank smallint NOT NULL DEFAULT 0,
+                created_at timestamptz NOT NULL,
+                expires_at timestamptz,
+                last_event_at timestamptz,
+                document_hash varchar(128),
+                PRIMARY KEY (koc_id, environment)
+            );
+        </sql>
+        <rollback><sql>DROP TABLE hosted_kyc_sessions;</sql></rollback>
+    </changeSet>
+</databaseChangeLog>

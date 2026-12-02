@@ -1,23 +1,20 @@
 package com.influencer.kyc.api.web;
 
 import com.influencer.kyc.api.web.dto.KycRecordResponse;
-import com.influencer.kyc.core.application.port.in.GetKycQuery;
-import com.influencer.kyc.core.application.port.in.KycStatusView;
-import com.influencer.kyc.core.application.port.in.ManageKycSessionUseCase;
-import com.influencer.kyc.core.domain.model.KycStatus;
 import com.influencer.kyc.core.domain.exception.OperationNotPermittedException;
-import com.influencer.kyc.core.domain.model.KycVerification;
+import com.influencer.kyc.core.application.service.HostedKycService;
+import com.influencer.kyc.core.application.port.out.HostedKycPort;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.http.HttpStatus;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.multipart.MultipartFile;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.UUID;
@@ -34,38 +31,33 @@ import java.util.UUID;
 public class InternalKycController {
 
     private final byte[] internalSecret;
-    private final ManageKycSessionUseCase manageUseCase;
-    private final GetKycQuery getQuery;
+    private final ObjectProvider<HostedKycService> hosted;
 
     public InternalKycController(@Value("${app.internal.secret}") String internalSecret,
-                                 ManageKycSessionUseCase manageUseCase,
-                                 GetKycQuery getQuery) {
+                                 ObjectProvider<HostedKycService> hosted) {
         if (internalSecret == null || internalSecret.isEmpty()) {
             // Fail-fast: thiếu secret thì internal endpoint mở toang — không cho khởi động.
             throw new IllegalStateException(
                     "app.internal.secret (KYC_INTERNAL_SECRET) is required for internal endpoints");
         }
         this.internalSecret = internalSecret.getBytes(StandardCharsets.UTF_8);
-        this.manageUseCase = manageUseCase;
-        this.getQuery = getQuery;
+        this.hosted = hosted;
     }
 
     @PostMapping("/verifications")
     public KycRecordResponse verify(
-            @RequestParam("kocId") UUID kocId,
-            @RequestParam(value = "userId", required = false) UUID userId,
-            @RequestParam("front_image") MultipartFile frontImage,
-            @RequestParam(value = "back_image", required = false) MultipartFile backImage,
-            @RequestParam("selfie_image") MultipartFile selfieImage,
-            @RequestHeader(name = "X-Internal-Secret", required = false) String secret)
-            throws IOException {
+            @RequestHeader(name = "X-Internal-Secret", required = false) String secret) {
         assertSecret(secret);
-        KycVerification verification = manageUseCase.verify(kocId, userId,
-                frontImage.getBytes(),
-                backImage == null ? null : backImage.getBytes(),
-                selfieImage.getBytes());
-        return new KycRecordResponse(verification.getKocId(), verification.getStatus(),
-                verification.getDecisionSummary(), verification.getDocumentHash());
+        throw new OperationNotPermittedException("Vui lòng dùng phiên xác minh danh tính Didit.");
+    }
+
+    @PostMapping("/sessions/{kocId}")
+    public HostedKycPort.Session start(@PathVariable UUID kocId,
+            @RequestHeader(name = "X-Internal-Secret", required = false) String secret) {
+        assertSecret(secret);
+        var service = hosted.getIfAvailable();
+        if (service == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        return service.start(kocId);
     }
 
     @GetMapping("/records/{kocId}")
@@ -73,26 +65,12 @@ public class InternalKycController {
             @PathVariable UUID kocId,
             @RequestHeader(name = "X-Internal-Secret", required = false) String secret) {
         assertSecret(secret);
-        KycStatusView view = getQuery.getStatus(kocId);
-        return new KycRecordResponse(kocId,
-                toStatus(view),
-                view == null ? null : view.decisionSummary(),
-                view == null ? null : view.documentHash());
+        var service = hosted.getIfAvailable();
+        var session = service == null ? java.util.Optional.<HostedKycPort.Session>empty() : service.get(kocId);
+        return new KycRecordResponse(kocId, session.map(HostedKycPort.Session::effectiveStatus).orElse("NOT_STARTED"),
+                null, session.map(HostedKycPort.Session::documentHash).orElse(null));
     }
 
-    /** Parse KycStatus từ String trong view — null nếu chưa verify. */
-    private static KycStatus toStatus(KycStatusView view) {
-        if (view == null || view.status() == null) {
-            return null;
-        }
-        try {
-            return KycStatus.valueOf(view.status());
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
-    }
-
-    /** So sánh không theo thời gian (constant-time) để không dò được secret qua timing. */
     private void assertSecret(String secret) {
         if (secret == null
                 || !MessageDigest.isEqual(internalSecret, secret.getBytes(StandardCharsets.UTF_8))) {

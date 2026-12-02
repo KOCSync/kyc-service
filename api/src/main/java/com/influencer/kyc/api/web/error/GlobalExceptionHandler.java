@@ -15,6 +15,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.time.LocalDateTime;
@@ -57,6 +58,15 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<ErrorResponse> handleAccessDenied(AccessDeniedException ex) {
         return build(ErrorCode.KOC_002, "Access Denied", null);
+    }
+
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<ErrorResponse> handleHttpStatus(ResponseStatusException ex) {
+        int status = ex.getStatusCode().value();
+        String message = ex.getReason() == null ? "Request could not be processed" : ex.getReason();
+        return ResponseEntity.status(ex.getStatusCode()).body(new ErrorResponse(
+                LocalDateTime.now(), "KYC_HTTP_" + status, status,
+                HttpStatus.valueOf(status).getReasonPhrase(), message, null));
     }
 
     @ExceptionHandler(ApiException.class)

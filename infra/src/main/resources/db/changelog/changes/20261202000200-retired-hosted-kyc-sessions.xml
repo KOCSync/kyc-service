@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="20261202000200-retired-hosted-kyc-sessions" author="codex">
+        <preConditions onFail="MARK_RAN">
+            <not><tableExists tableName="retired_hosted_kyc_sessions"/></not>
+        </preConditions>
+        <sql>
+            CREATE TABLE retired_hosted_kyc_sessions (
+                session_id varchar(64) NOT NULL,
+                environment varchar(16) NOT NULL CHECK (environment IN ('sandbox','live')),
+                retired_at timestamptz NOT NULL,
+                PRIMARY KEY (session_id, environment)
+            );
+        </sql>
+        <rollback><sql>DROP TABLE retired_hosted_kyc_sessions;</sql></rollback>
+    </changeSet>
+</databaseChangeLog>
