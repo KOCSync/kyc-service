@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.*;
 
 class HostedKycProviderHttpTest {
@@ -29,14 +30,37 @@ class HostedKycProviderHttpTest {
     private final AtomicReference<String> response = new AtomicReference<>();
     private int responseStatus;
     private String responseSessionId;
+    private final AtomicReference<String> lookupResponse = new AtomicReference<>();
+    private final AtomicReference<String> decisionResponse = new AtomicReference<>();
+    private final AtomicReference<String> lookupQuery = new AtomicReference<>();
+    private final AtomicInteger postCount = new AtomicInteger();
+    private int lookupStatus;
 
     @BeforeEach
     void setUp() throws Exception {
         responseStatus = 201;
+        lookupStatus = 200;
+        lookupResponse.set("{\"count\":0,\"next\":null,\"results\":[]}");
+        postCount.set(0);
         responseSessionId = UUID.randomUUID().toString();
         response.set("{\"session_id\":\"" + responseSessionId + "\",\"url\":\"https://verify.didit.me/session/synthetic\",\"status\":\"Not Started\"}");
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v3/sessions/", exchange -> {
+            lookupQuery.set(exchange.getRequestURI().getRawQuery());
+            byte[] bytes = lookupResponse.get().getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(lookupStatus, bytes.length);
+            try (var output = exchange.getResponseBody()) { output.write(bytes); }
+        });
         server.createContext("/v3/session/", exchange -> {
+            if ("GET".equals(exchange.getRequestMethod())) {
+                byte[] bytes = decisionResponse.get().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                try (var output = exchange.getResponseBody()) { output.write(bytes); }
+                return;
+            }
+            postCount.incrementAndGet();
             requestMethod.set(exchange.getRequestMethod());
             apiKeyHeader.set(exchange.getRequestHeaders().getFirst("x-api-key"));
             request.set(new ObjectMapper().readTree(exchange.getRequestBody()));
@@ -83,5 +107,84 @@ class HostedKycProviderHttpTest {
     void unexpectedVerificationHostIsRejected() {
         response.set("{\"session_id\":\"" + UUID.randomUUID() + "\",\"url\":\"https://example.com/session/test\"}");
         assertThatThrownBy(() -> provider.create(UUID.randomUUID())).isInstanceOf(IllegalStateException.class);
+    }
+
+    private void found(UUID reservation) {
+        lookupResponse.set("{\"count\":1,\"next\":null,\"results\":[{\"session_id\":\"" + responseSessionId
+                + "\",\"vendor_data\":\"" + reservation + "\"}]}");
+        decisionResponse.set("""
+                {"session_id":"%s","vendor_data":"%s","workflow_id":"synthetic-workflow",
+                 "status":"In Progress","session_url":"https://verify.didit.me/session/recovered",
+                 "expires_at":"2026-12-03T08:00:00Z"}
+                """.formatted(responseSessionId, reservation));
+    }
+
+    @Test
+    void recoveryFindsOriginalSessionWithoutAnotherCreate() {
+        UUID reservation = UUID.randomUUID();
+        found(reservation);
+        var recovered = provider.recover(reservation);
+        assertThat(recovered.sessionId()).isEqualTo(responseSessionId);
+        assertThat(recovered.status()).isEqualTo("IN_PROGRESS");
+        assertThat(recovered.expiresAt()).isEqualTo(NOW.plusSeconds(86400));
+        assertThat(lookupQuery.get()).contains("vendor_data=" + reservation, "workflow_id=synthetic-workflow", "limit=2");
+        assertThat(postCount.get()).isZero();
+    }
+
+    @Test
+    void successfulEmptyLookupRetriesWithSameVendorData() {
+        UUID reservation = UUID.randomUUID();
+        provider.recover(reservation);
+        assertThat(postCount.get()).isEqualTo(1);
+        assertThat(request.get().path("vendor_data").asText()).isEqualTo(reservation.toString());
+    }
+
+    @Test
+    void failedOrIncompleteLookupNeverCreatesAnotherSession() {
+        for (String body : new String[]{"{}", "{\"count\":0,\"results\":[]}",
+                "{\"count\":0,\"next\":\"https://attacker.example\",\"results\":[]}",
+                "{\"count\":2,\"next\":null,\"results\":[{},{}]}"}) {
+            lookupResponse.set(body);
+            assertThatThrownBy(() -> provider.recover(UUID.randomUUID())).isInstanceOf(IllegalStateException.class);
+        }
+        lookupStatus = 401;
+        lookupResponse.set("{\"detail\":\"" + KEY + "\"}");
+        assertThatThrownBy(() -> provider.recover(UUID.randomUUID())).isInstanceOf(IllegalStateException.class)
+                .hasMessageNotContaining(KEY).hasNoCause();
+        assertThat(postCount.get()).isZero();
+    }
+
+    @Test
+    void mismatchedWorkflowOrVendorCannotBeAttachedThroughRecovery() {
+        UUID reservation = UUID.randomUUID();
+        found(reservation);
+        decisionResponse.set(decisionResponse.get().replace("synthetic-workflow", "other-workflow"));
+        assertThatThrownBy(() -> provider.recover(reservation)).isInstanceOf(IllegalStateException.class);
+        found(reservation);
+        decisionResponse.set(decisionResponse.get().replace(reservation.toString(), UUID.randomUUID().toString()));
+        assertThatThrownBy(() -> provider.recover(reservation)).isInstanceOf(IllegalStateException.class);
+        assertThat(postCount.get()).isZero();
+    }
+
+    @Test
+    void terminalRecoveryDoesNotGrantApprovalWithoutSignedWebhook() {
+        UUID reservation = UUID.randomUUID();
+        found(reservation);
+        decisionResponse.set(decisionResponse.get().replace("In Progress", "Approved"));
+        var recovered = provider.recover(reservation);
+        assertThat(recovered.status()).isEqualTo("AWAITING_WEBHOOK");
+        assertThat(recovered.url()).isNull();
+        assertThat(postCount.get()).isZero();
+    }
+
+    @Test
+    void expiredRecoveredLinkCanBeRenewedRatherThanRedirectingToAnExpiredUrl() {
+        UUID reservation = UUID.randomUUID();
+        found(reservation);
+        decisionResponse.set(decisionResponse.get().replace("2026-12-03T08:00:00Z", "2026-12-01T08:00:00Z"));
+        var recovered = provider.recover(reservation);
+        assertThat(recovered.status()).isEqualTo("EXPIRED");
+        assertThat(recovered.url()).isNull();
+        assertThat(postCount.get()).isZero();
     }
 }

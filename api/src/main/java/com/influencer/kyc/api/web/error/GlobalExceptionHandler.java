@@ -1,6 +1,7 @@
 package com.influencer.kyc.api.web.error;
 
 import com.influencer.kyc.core.domain.exception.DiditException;
+import com.influencer.kyc.core.domain.exception.HostedKycUnavailableException;
 import com.influencer.kyc.core.domain.exception.KycAlreadyCompletedException;
 import com.influencer.kyc.core.domain.exception.OperationNotPermittedException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -72,6 +73,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ErrorResponse> handleApi(ApiException ex) {
         return build(ex.getErrorCode(), ex.getMessage(), null);
+    }
+
+    @ExceptionHandler(HostedKycUnavailableException.class)
+    public ResponseEntity<ErrorResponse> handleHostedUnavailable(HostedKycUnavailableException ex) {
+        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(new ErrorResponse(
+                LocalDateTime.now(), "KYC_HTTP_502", 502, "Bad Gateway", ex.getMessage(), null));
     }
 
     @ExceptionHandler(Throwable.class)

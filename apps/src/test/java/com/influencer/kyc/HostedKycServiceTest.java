@@ -44,7 +44,7 @@ class HostedKycServiceTest {
         var creating = new HostedKycPort.Session(kocId, UUID.randomUUID(), "sandbox",
                 null, null, "CREATING", null);
         when(sessions.find(kocId, "sandbox")).thenReturn(Optional.empty(), Optional.of(creating));
-        assertThatThrownBy(() -> service.start(kocId)).isInstanceOf(IllegalStateException.class);
+        assertThat(service.start(kocId)).isSameAs(creating);
         verifyNoInteractions(provider);
     }
 
@@ -82,7 +82,7 @@ class HostedKycServiceTest {
         var creating = new HostedKycPort.Session(kocId, UUID.randomUUID(), "sandbox",
                 null, null, "CREATING", null);
         when(sessions.find(kocId, "sandbox")).thenReturn(Optional.of(expired), Optional.of(creating));
-        assertThatThrownBy(() -> service.start(kocId)).isInstanceOf(IllegalStateException.class);
+        assertThat(service.start(kocId)).isSameAs(creating);
         verifyNoInteractions(provider);
     }
 
@@ -105,5 +105,43 @@ class HostedKycServiceTest {
             assertThat(new HostedKycPort.Session(kocId, UUID.randomUUID(), "live",
                     "session", null, status, now).canRenew(now)).isTrue();
         }
+    }
+
+    @Test
+    void pendingCreationBeforeCooldownReturnsStatusWithoutCallingProvider() {
+        var pending = new HostedKycPort.Session(kocId, UUID.randomUUID(), "sandbox", null, null, "CREATING", null);
+        when(sessions.find(kocId, "sandbox")).thenReturn(Optional.of(pending));
+        assertThat(service.start(kocId)).isSameAs(pending);
+        verifyNoInteractions(provider);
+        verify(sessions, never()).reserve(any(), any(), any(), any());
+    }
+
+    @Test
+    void oldCreationRecoversUsingOriginalReservationInsteadOfResettingIt() {
+        UUID reservation = UUID.randomUUID();
+        var pending = new HostedKycPort.Session(kocId, reservation, "sandbox", null, null, "CREATING", null);
+        var recovered = new HostedKycProviderPort.Created("found", "https://verify.didit.me/session/test", now.plusSeconds(600));
+        var ready = new HostedKycPort.Session(kocId, reservation, "sandbox", recovered.sessionId(), recovered.url(), recovered.status(), recovered.expiresAt());
+        when(sessions.find(kocId, "sandbox")).thenReturn(Optional.of(pending), Optional.of(ready));
+        when(sessions.claimRecovery(reservation, "sandbox", now)).thenReturn(true);
+        when(provider.recover(reservation)).thenReturn(recovered);
+        assertThat(service.start(kocId)).isSameAs(ready);
+        verify(provider).recover(reservation);
+        verify(provider, never()).create(any());
+        verify(sessions).attachRecovered(reservation, recovered);
+        verify(sessions, never()).reserve(any(), any(), any(), any());
+        verify(sessions, never()).renew(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void failedRecoveryPreservesReservationForAnotherAttempt() {
+        UUID reservation = UUID.randomUUID();
+        var pending = new HostedKycPort.Session(kocId, reservation, "sandbox", null, null, "CREATING", null);
+        when(sessions.find(kocId, "sandbox")).thenReturn(Optional.of(pending));
+        when(sessions.claimRecovery(reservation, "sandbox", now)).thenReturn(true);
+        when(provider.recover(reservation)).thenThrow(new com.influencer.kyc.core.domain.exception.HostedKycUnavailableException());
+        assertThatThrownBy(() -> service.start(kocId)).isInstanceOf(com.influencer.kyc.core.domain.exception.HostedKycUnavailableException.class);
+        verify(sessions, never()).attachRecovered(any(), any());
+        verify(sessions, never()).reserve(any(), any(), any(), any());
     }
 }
