@@ -27,6 +27,8 @@ public interface HostedKycPort {
     Optional<Session> find(UUID kocId, String environment);
     boolean reserve(UUID kocId, UUID reservationId, String environment, Instant now);
     boolean renew(UUID kocId, UUID previousReservationId, UUID reservationId, String environment, Instant now);
+    boolean claimRecovery(UUID reservationId, String environment, Instant now);
     void attach(UUID reservationId, String sessionId, String url, Instant expiresAt);
+    void attachRecovered(UUID reservationId, HostedKycProviderPort.Created recovered);
     boolean update(String sessionId, String environment, String status, Instant eventTime, String documentHash);
 }

@@ -63,7 +63,8 @@ class HostedKycPostgresIntegrationTest {
         var data = new DriverManagerDataSource(url + "?currentSchema=" + schema, "kyc_e2e", "");
         jdbc = new JdbcTemplate(data);
         for (String migration : List.of("20261202000100-hosted-kyc-sessions.xml",
-                "20261202000200-retired-hosted-kyc-sessions.xml")) {
+                "20261202000200-retired-hosted-kyc-sessions.xml",
+                "20261202000300-hosted-kyc-creation-recovery.xml")) {
             try (var migrationRunner = new Liquibase("db/changelog/changes/" + migration,
                     new ClassLoaderResourceAccessor(), new JdbcConnection(data.getConnection()))) {
                 migrationRunner.update(new Contexts());
@@ -230,6 +231,113 @@ class HostedKycPostgresIntegrationTest {
                 {"timestamp":%d,"created_at":%d,"application_id":"test-app","environment":"%s",
                  "workflow_id":"test-workflow","session_id":"%s","webhook_type":"status.updated","status":"%s"}
                 """.formatted(NOW.getEpochSecond(), eventTime, environment, id, status)).getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void migrationBackfillsLegacyReservationsAndRollbackPreservesExistingRows() throws Exception {
+        String legacySchema = schema + "_legacy";
+        admin.execute("CREATE SCHEMA " + legacySchema);
+        var data = new DriverManagerDataSource(System.getenv("KYC_TEST_POSTGRES_URL") + "?currentSchema=" + legacySchema,
+                "kyc_e2e", "");
+        var legacy = new JdbcTemplate(data);
+        try {
+            try (var migration = new Liquibase("db/changelog/changes/20261202000100-hosted-kyc-sessions.xml",
+                    new ClassLoaderResourceAccessor(), new JdbcConnection(data.getConnection()))) {
+                migration.update(new Contexts());
+            }
+            UUID koc = UUID.randomUUID();
+            UUID reservation = UUID.randomUUID();
+            legacy.update("INSERT INTO hosted_kyc_sessions(koc_id,environment,reservation_id,status,created_at) VALUES (?,'sandbox',?,'CREATING',?)",
+                    koc, reservation, java.sql.Timestamp.from(NOW.minusSeconds(300)));
+            var before = legacy.queryForMap("SELECT * FROM hosted_kyc_sessions WHERE koc_id=?", koc);
+            try (var migration = new Liquibase("db/changelog/changes/20261202000300-hosted-kyc-creation-recovery.xml",
+                    new ClassLoaderResourceAccessor(), new JdbcConnection(data.getConnection()))) {
+                migration.update(new Contexts());
+                assertThat(new HostedKycAdapter(legacy).claimRecovery(reservation, "sandbox", NOW)).isTrue();
+                migration.rollback(1, "");
+                assertThat(legacy.queryForMap("SELECT * FROM hosted_kyc_sessions WHERE koc_id=?", koc)).isEqualTo(before);
+                migration.update(new Contexts());
+                assertThat(new HostedKycAdapter(legacy).claimRecovery(reservation, "sandbox", NOW)).isTrue();
+            }
+        } finally {
+            admin.execute("DROP SCHEMA " + legacySchema + " CASCADE");
+        }
+    }
+
+    @Test
+    void failedCreationCanRecoverOriginalReservationAndThenAcceptSignedWebhook() throws Exception {
+        UUID koc = UUID.randomUUID();
+        when(provider.create(any())).thenThrow(new com.influencer.kyc.core.domain.exception.HostedKycUnavailableException());
+        mvc.perform(post("/api/v1/internal/sessions/{id}", koc).header("X-Internal-Secret", INTERNAL_SECRET))
+                .andExpect(status().isBadGateway());
+        var pending = sessions.find(koc, "sandbox").orElseThrow();
+        mvc.perform(post("/api/v1/internal/sessions/{id}", koc).header("X-Internal-Secret", INTERNAL_SECRET))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CREATING"));
+        verify(provider, never()).recover(any());
+        jdbc.update("UPDATE hosted_kyc_sessions SET creation_retry_after=? WHERE koc_id=?",
+                java.sql.Timestamp.from(NOW.minusSeconds(1)), koc);
+        String sessionId = UUID.randomUUID().toString();
+        when(provider.recover(pending.reservationId())).thenReturn(new HostedKycProviderPort.Created(
+                sessionId, "https://verify.didit.me/session/recovered", NOW.plusSeconds(600)));
+        mvc.perform(post("/api/v1/internal/sessions/{id}", koc).header("X-Internal-Secret", INTERNAL_SECRET))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.sessionId").value(sessionId));
+        assertThat(sessions.find(koc, "sandbox").orElseThrow().reservationId()).isEqualTo(pending.reservationId());
+        byte[] body = payload(sessionId, "sandbox", "Approved", NOW.getEpochSecond());
+        deliver(body, sign(body), NOW.getEpochSecond(), 204);
+        assertThat(sessions.find(koc, "sandbox").orElseThrow().effectiveStatus()).isEqualTo("SANDBOX_APPROVED");
+        verify(provider, times(1)).create(any());
+        verify(provider, times(1)).recover(pending.reservationId());
+    }
+
+    @Test
+    void recoveryLeaseAllowsOnlyOneConcurrentProviderLookupAndKeepsOtherEnvironmentUntouched() throws Exception {
+        UUID koc = UUID.randomUUID();
+        UUID reservation = UUID.randomUUID();
+        assertThat(sessions.reserve(koc, reservation, "sandbox", NOW.minusSeconds(121))).isTrue();
+        // A still-running old pod may insert a reservation without the new optional column.
+        jdbc.update("UPDATE hosted_kyc_sessions SET creation_retry_after=NULL WHERE reservation_id=?", reservation);
+        UUID liveReservation = UUID.randomUUID();
+        assertThat(sessions.reserve(koc, liveReservation, "live", NOW.minusSeconds(121))).isTrue();
+        var ready = new java.util.concurrent.CountDownLatch(2);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        var recovered = new HostedKycProviderPort.Created(UUID.randomUUID().toString(),
+                "https://verify.didit.me/session/recovered", NOW.plusSeconds(600));
+        when(provider.recover(reservation)).thenReturn(recovered);
+        Runnable request = () -> {
+            ready.countDown();
+            try { start.await(); service.start(koc); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); }
+        };
+        var one = CompletableFuture.runAsync(request);
+        var two = CompletableFuture.runAsync(request);
+        assertThat(ready.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        start.countDown();
+        CompletableFuture.allOf(one, two).get(10, java.util.concurrent.TimeUnit.SECONDS);
+        verify(provider, times(1)).recover(reservation);
+        verify(provider, never()).create(any());
+        assertThat(sessions.find(koc, "sandbox").orElseThrow().sessionId()).isEqualTo(recovered.sessionId());
+        assertThat(sessions.find(koc, "live").orElseThrow().sessionId()).isNull();
+        assertThat(sessions.claimRecovery(liveReservation, "sandbox", NOW)).isFalse();
+    }
+
+    @Test
+    void recoveredTerminalWaitsForSignedWebhookAndCannotBeOverwrittenOrApprovedByRecovery() throws Exception {
+        UUID koc = UUID.randomUUID();
+        UUID reservation = UUID.randomUUID();
+        sessions.reserve(koc, reservation, "sandbox", NOW.minusSeconds(121));
+        var recovered = new HostedKycProviderPort.Created(UUID.randomUUID().toString(), null, NOW.plusSeconds(600), "AWAITING_WEBHOOK");
+        when(provider.recover(reservation)).thenReturn(recovered);
+        var session = service.start(koc);
+        assertThat(session.status()).isEqualTo("AWAITING_WEBHOOK");
+        assertThat(session.effectiveStatus()).isNotEqualTo("APPROVED");
+        assertThatThrownBy(() -> sessions.attachRecovered(reservation,
+                new HostedKycProviderPort.Created(UUID.randomUUID().toString(), null, NOW.plusSeconds(600), "APPROVED")))
+                .isInstanceOf(IllegalArgumentException.class);
+        sessions.attachRecovered(reservation, new HostedKycProviderPort.Created(UUID.randomUUID().toString(), null, NOW.plusSeconds(600), "AWAITING_WEBHOOK"));
+        assertThat(sessions.find(koc, "sandbox").orElseThrow().sessionId()).isEqualTo(recovered.sessionId());
+        byte[] body = payload(session.sessionId(), "sandbox", "Approved", NOW.getEpochSecond());
+        deliver(body, sign(body), NOW.getEpochSecond(), 204);
+        assertThat(sessions.find(koc, "sandbox").orElseThrow().effectiveStatus()).isEqualTo("SANDBOX_APPROVED");
     }
 
     private String sign(byte[] body) throws Exception {

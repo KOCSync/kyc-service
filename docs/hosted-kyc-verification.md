@@ -164,7 +164,36 @@ destination secret is not automatically propagated into Kubernetes. Do not rotat
 substitute the Didit API key, weaken validation, or copy secret values into Git/logs.
 Runtime Secret key names and the deployed revision still require operator access.
 
-## Remaining external verification
+## Interrupted-creation recovery regression
+
+The latest authenticated runtime probe returned HTTP 500 from session creation
+and SANDBOX_CREATING from the status endpoint while KOC/KYC health were UP.
+The source confirms the repeat-request failure: an unattached durable reservation
+was rejected by requireReady and never reconciled. The initiating provider error
+is still unknown without the original server log; this change addresses the
+permanent account lock and error handling, not an unobserved credential failure.
+
+Added a two-minute database recovery lease and a new additive migration that
+backfills existing reservations. Recovery queries Didit by the original vendor_data,
+validates a matching session, and retries creation only after a complete empty
+lookup using that same identifier and workflow. Terminal approvals cannot be
+written through the recovery adapter. They remain AWAITING_WEBHOOK until a valid
+signed event arrives; Sandbox approval remains separate from live verification.
+
+Observed local verification: all 72 KYC tests passed (apps 51/core 21), zero
+failures/errors/skips, and bootJar built. This includes the original regression
+cases plus HTTP lookup/retry/mismatch/redaction cases, concurrent PostgreSQL recovery,
+late signed webhook processing and an actual Liquibase migration/rollback/reapply
+test preserving a pre-existing reservation. Tests include old-pod rows with null
+recovery metadata. Website TypeScript/scoped ESLint and central migration lint for
+nine databases passed; both new migration copies are byte-identical.
+
+The runtime KOC reservation has not been manually reset or deleted. Production
+deployment, original provider failure, real recovery URL and real webhook delivery
+remain unverified. Apply the central creation-recovery migration before the new KYC
+service and website. No API key, webhook secret, environment or workflow was changed.
+
+## Remaining external verification after recovery changes
 
 Deploy the reviewed hosted-service/facade code and both migrations through the team's
 deployment process. Keep the existing webhook configuration. Confirm session creation

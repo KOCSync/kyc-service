@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="20261202000300-hosted-kyc-creation-recovery" author="codex">
+        <preConditions onFail="MARK_RAN">
+            <not><columnExists tableName="hosted_kyc_sessions" columnName="creation_retry_after"/></not>
+        </preConditions>
+        <sql>
+            ALTER TABLE hosted_kyc_sessions ADD creation_retry_after timestamptz;
+            UPDATE hosted_kyc_sessions SET creation_retry_after=created_at + interval '120 seconds'
+            WHERE session_id IS NULL AND status='CREATING';
+        </sql>
+        <rollback><sql>ALTER TABLE hosted_kyc_sessions DROP COLUMN creation_retry_after;</sql></rollback>
+    </changeSet>
+</databaseChangeLog>

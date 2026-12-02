@@ -29,6 +29,17 @@ public class HostedKycService {
 
     public HostedKycPort.Session start(UUID kocId) {
         var existing = get(kocId);
+        if (existing.isPresent() && existing.get().sessionId() == null) {
+            var pending = existing.get();
+            if (sessions.claimRecovery(pending.reservationId(), environment, clock.instant())) {
+                // Reconcile and, only after a successful empty lookup, retry the SAME vendor_data.
+                // Never rotate/delete an ambiguous reservation or grant an approval here.
+                var recovered = provider.recover(pending.reservationId());
+                sessions.attachRecovered(pending.reservationId(), recovered);
+                return get(kocId).orElseThrow();
+            }
+            return get(kocId).orElseThrow();
+        }
         if (existing.isPresent() && !existing.get().canRenew(clock.instant())) {
             return requireReady(existing.get());
         }
@@ -46,7 +57,7 @@ public class HostedKycService {
 
     private HostedKycPort.Session requireReady(HostedKycPort.Session session) {
         if (session.sessionId() == null) {
-            throw new IllegalStateException("Phiên KYC đang khởi tạo. Vui lòng kiểm tra lại sau.");
+            return session;
         }
         if (session.canRenew(clock.instant())) {
             throw new IllegalStateException("Phiên KYC đã hết hạn. Vui lòng liên hệ hỗ trợ.");

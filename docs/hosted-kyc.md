@@ -74,6 +74,43 @@ Already-issued links keep their original provider lifetime.
 On an explicit start/resume request, an expired unfinished session is replaced
 atomically for the same KOC/environment. Expired/abandoned/KYC-expired provider
 results also allow a fresh attempt. Approved, declined, under-review, and ambiguous
-CREATING reservations are never automatically reset. Old session identifiers
+CREATING reservations keep their original reservation/vendor_data during recovery. Old session identifiers
 are retained in retired_hosted_kyc_sessions to acknowledge delayed signed events
-without modifying the replacement. Apply both new migrations before deployment.
+without modifying the replacement. Apply all hosted-KYC migrations before deployment.
+
+## Recovering interrupted creation
+
+The start/resume endpoint is also the recovery action for the authenticated KOC.
+A CREATING row without a provider session is returned as a pending status, rather
+than an unhandled 500. The website offers **Khôi phục phiên xác minh** and explains
+the two-minute cooldown. No client-supplied profile, status or approval is trusted.
+
+New migration 20261202000300 adds creation_retry_after and makes older stuck rows
+eligible after created_at plus two minutes. One atomic database update claims a
+two-minute lease per reservation/environment. This also handles rows created by
+an older pod during rollout. A competing click returns current state without
+making another provider call; crashes and failures leave the same reservation
+available when the lease expires.
+
+The provider queries GET /v3/sessions/ with exact vendor_data and workflow_id.
+One match is retrieved and its session ID, vendor_data, workflow, optional
+application/environment, expiry and verification host are checked before binding.
+Only a complete successful empty lookup permits another POST /v3/session/, using
+the **same vendor_data and configured workflow**. Didit's documented unfinished-
+session reuse protects retries if an earlier response was lost. This is not a
+global idempotency guarantee across workflow versions: keep the configured workflow
+unchanged while reconciling an incident. Ambiguous/multiple/paginated/malformed or
+failed lookups never initiate a POST. No reservation is deleted or assigned a new
+vendor_data to clear an uncertain request.
+
+Recovered unfinished sessions resume their actual link. Expired links are not
+returned; the existing expiration/renewal policy allows a fresh attempt. A found
+approval, decline or review only restores the binding with AWAITING_WEBHOOK and no
+resume URL. Recovery cannot grant a final identity decision; a validated signed
+webhook must update it. If the delivery retries are exhausted, an operator must
+redeliver the genuine provider event. Sandbox results still cannot unlock social
+OAuth or invitations. Upstream creation/lookup failures return sanitized 502 errors
+and safe environment/reservation/status logs; keys, URLs and raw bodies are not logged.
+
+References: https://docs.didit.me/sessions-api/list-sessions and
+https://docs.didit.me/sessions-api/create-session
