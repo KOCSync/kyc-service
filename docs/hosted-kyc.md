@@ -64,12 +64,19 @@ tester account or trusting a KOC ID from the client.
 KYC must be live APPROVED before social verification and campaign eligibility.
 Sandbox completion stays visibly separate and cannot unlock those permissions.
 
-Each newly created link explicitly requests 2419200 seconds (28 days), the
-provider maximum. The published Sandbox workflow uses the same lifetime.
+New links use the published workflow's configured lifetime; the confirmed Sandbox
+workflow is set to 2419200 seconds (28 days). The create request does not override
+session_expiration_time, and the backend stores the actual expires_at from Didit.
 The profile entry and recorded decision have no daily link-based expiry.
 An APPROVED result remains stored when its resume link expires, while signed
 provider revocation/document expiry still changes the result.
 Already-issued links keep their original provider lifetime.
+
+For HTTP 400 create/recovery failures, logs include only allowlisted rejected field
+names when Didit returns structured validation errors. Request values, raw error
+messages, API keys and session URLs are never included. An empty rejectedFields
+list means the provider response did not identify a recognized field; it is not
+proof that a particular parameter or credential is invalid.
 
 On an explicit start/resume request, an expired unfinished session is replaced
 atomically for the same KOC/environment. Expired/abandoned/KYC-expired provider
