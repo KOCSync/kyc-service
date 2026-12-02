@@ -142,6 +142,28 @@ returned 200. The full suite passed 57 tests (apps 36/core 21), no failures/erro
 and bootJar built successfully. No secret, signature policy or environment setting
 was changed. Production rollout and provider E2E still require separate confirmation.
 
+## Runtime configuration failure after enabling hosted mode
+
+The user supplied an Argo startup log identifying the constructor validation failure
+"Hosted KYC requires application, workflow, webhook secret and HTTPS callback configuration".
+This confirms the new pod reached hosted configuration binding with enabled=true,
+but at least one required setting is absent or invalid. It does not alone identify
+which field, or prove which GitOps revision reached that pod.
+
+The validation now reports all invalid environment variable names without their
+values: DIDIT_APPLICATION_ID, DIDIT_WORKFLOW_ID, DIDIT_WEBHOOK_SECRET (minimum 16
+characters), and DIDIT_CALLBACK_URL (HTTPS required). Added binding tests for missing
+and invalid settings, including proof that secret values are not included in errors.
+All 59 tests passed (apps 38/core 21), with real PostgreSQL and the full startup test,
+and bootJar built successfully.
+
+Public Sandbox settings are explicitly defined in GitOps revision 12c27f5.
+The existing destination signing secret must be available as DIDIT_WEBHOOK_SECRET
+through the Kubernetes Secret kyc-secrets in namespace dev-kyc-service. The console
+destination secret is not automatically propagated into Kubernetes. Do not rotate it,
+substitute the Didit API key, weaken validation, or copy secret values into Git/logs.
+Runtime Secret key names and the deployed revision still require operator access.
+
 ## Remaining external verification
 
 Deploy the reviewed hosted-service/facade code and both migrations through the team's

@@ -60,6 +60,36 @@ class HostedKycPropertiesBindingTest {
                 });
     }
 
+    @Test
+    void missingSettingsIdentifyOnlyTheirEnvironmentVariableNames() {
+        for (String[] setting : new String[][]{
+                {"application-id", "", "DIDIT_APPLICATION_ID"},
+                {"workflow-id", "", "DIDIT_WORKFLOW_ID"},
+                {"webhook-secret", "", "DIDIT_WEBHOOK_SECRET"},
+                {"webhook-secret", "TEST-INVALID", "DIDIT_WEBHOOK_SECRET"},
+                {"callback-url", "http://example.com", "DIDIT_CALLBACK_URL"}}) {
+            runner.withPropertyValues("app.didit.hosted." + setting[0] + "=" + setting[1]).run(context -> {
+                assertThat(context).hasFailed();
+                Throwable cause = context.getStartupFailure();
+                while (cause.getCause() != null) cause = cause.getCause();
+                assertThat(cause.getMessage()).contains("Hosted KYC invalid configuration", setting[2])
+                        .doesNotContain("TEST-INVALID", "http://example.com", "synthetic-binding-test-secret");
+            });
+        }
+    }
+
+    @Test
+    void allMissingPublicSettingsAreReportedTogether() {
+        runner.withPropertyValues("app.didit.hosted.application-id=", "app.didit.hosted.workflow-id=")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    Throwable cause = context.getStartupFailure();
+                    while (cause.getCause() != null) cause = cause.getCause();
+                    assertThat(cause.getMessage()).contains("DIDIT_APPLICATION_ID", "DIDIT_WORKFLOW_ID")
+                            .doesNotContain("synthetic-binding-test-secret");
+                });
+    }
+
     @TestConfiguration(proxyBeanMethods = false)
     @EnableConfigurationProperties(HostedKycProperties.class)
     static class Config {}
