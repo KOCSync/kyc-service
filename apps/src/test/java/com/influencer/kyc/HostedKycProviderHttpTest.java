@@ -43,7 +43,7 @@ class HostedKycProviderHttpTest {
         lookupResponse.set("{\"count\":0,\"next\":null,\"results\":[]}");
         postCount.set(0);
         responseSessionId = UUID.randomUUID().toString();
-        response.set("{\"session_id\":\"" + responseSessionId + "\",\"url\":\"https://verify.didit.me/session/synthetic\",\"status\":\"Not Started\"}");
+        response.set("{\"session_id\":\"" + responseSessionId + "\",\"url\":\"https://verify.didit.me/session/synthetic\",\"status\":\"Not Started\",\"expires_at\":\"2026-12-30T08:00:00Z\"}");
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v3/sessions/", exchange -> {
             lookupQuery.set(exchange.getRequestURI().getRawQuery());
@@ -88,7 +88,7 @@ class HostedKycProviderHttpTest {
         assertThat(request.get().path("workflow_id").asText()).isEqualTo("synthetic-workflow");
         assertThat(request.get().path("vendor_data").asText()).isEqualTo(reservation.toString());
         assertThat(request.get().path("callback").asText()).isEqualTo("https://example.com/kyc/complete");
-        assertThat(request.get().path("session_expiration_time").asLong()).isEqualTo(2419200);
+        assertThat(request.get().has("session_expiration_time")).isFalse();
         assertThat(request.get().path("language").asText()).isEqualTo("vi");
         assertThat(created.url()).isEqualTo("https://verify.didit.me/session/synthetic");
         assertThat(created.sessionId()).isEqualTo(responseSessionId);
@@ -186,5 +186,39 @@ class HostedKycProviderHttpTest {
         assertThat(recovered.status()).isEqualTo("EXPIRED");
         assertThat(recovered.url()).isNull();
         assertThat(postCount.get()).isZero();
+    }
+
+    @Test
+    void persistsActualWorkflowExpiryInsteadOfAssuming28Days() {
+        response.set(response.get().replace("2026-12-30T08:00:00Z", "2026-12-09T08:00:00Z"));
+        assertThat(provider.create(UUID.randomUUID()).expiresAt()).isEqualTo(NOW.plusSeconds(604800));
+    }
+
+    @Test
+    void refusesMissingOrExpiredProviderExpiry() {
+        response.set(response.get().replace(",\"expires_at\":\"2026-12-30T08:00:00Z\"", ""));
+        assertThatThrownBy(() -> provider.create(UUID.randomUUID())).isInstanceOf(IllegalStateException.class);
+        response.set("{\"session_id\":\"" + responseSessionId + "\",\"url\":\"https://verify.didit.me/session/synthetic\",\"expires_at\":\"2026-12-01T08:00:00Z\"}");
+        assertThatThrownBy(() -> provider.create(UUID.randomUUID())).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void logsOnlyAllowedValidationFieldNamesWithoutSecretsOrUrls() {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(HostedKycProvider.class);
+        var events = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            responseStatus = 400;
+            response.set("{\"callback\":[\"" + KEY + " https://verify.didit.me/session/private-token\"],\"untrusted-key\":\"private-value\"}");
+            assertThatThrownBy(() -> provider.create(UUID.randomUUID())).isInstanceOf(IllegalStateException.class).hasNoCause();
+            assertThat(events.list).anySatisfy(event -> assertThat(event.getFormattedMessage())
+                    .contains("httpStatus=400", "rejectedFields=[callback]"));
+            assertThat(events.list).allSatisfy(event -> assertThat(event.getFormattedMessage())
+                    .doesNotContain(KEY, "private-token", "private-value", "untrusted-key"));
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
     }
 }

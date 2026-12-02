@@ -14,8 +14,10 @@ import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import org.springframework.http.MediaType;
 
@@ -23,7 +25,8 @@ import org.springframework.http.MediaType;
 @ConditionalOnProperty(name = "app.didit.hosted.enabled", havingValue = "true")
 public class HostedKycProvider implements HostedKycProviderPort {
     private static final Logger log = LoggerFactory.getLogger(HostedKycProvider.class);
-    private static final Duration SESSION_LIFETIME = Duration.ofDays(28);
+    private static final Set<String> VALIDATION_FIELDS = Set.of("workflow_id", "vendor_data", "callback",
+            "callback_method", "session_expiration_time", "language", "metadata", "sandbox_scenario");
     private final RestClient client;
     private final HostedKycProperties properties;
     private final Clock clock;
@@ -40,14 +43,12 @@ public class HostedKycProvider implements HostedKycProviderPort {
 
     @Override
     public Created create(UUID reservationId) {
-        var requestedAt = clock.instant();
         try {
             var body = client.post().uri("/v3/session/").contentType(MediaType.APPLICATION_JSON).body(Map.of(
                     "workflow_id", properties.workflowId(),
                     "vendor_data", reservationId.toString(),
                     "callback", properties.callbackUrl(),
                     "callback_method", "initiator",
-                    "session_expiration_time", SESSION_LIFETIME.toSeconds(),
                     "language", "vi")).retrieve().body(JsonNode.class);
             if (body == null) throw new IllegalStateException();
             if (body.hasNonNull("vendor_data") && !reservationId.toString().equals(body.path("vendor_data").asText())) {
@@ -59,15 +60,17 @@ public class HostedKycProvider implements HostedKycProviderPort {
             String sessionId = body.path("session_id").asText();
             UUID.fromString(sessionId);
             String url = verificationUrl(body.path("url").asText());
+            // Workflow owns the lifetime. Persist the provider's actual expiry, never invent 28 days.
+            Instant expires = Instant.parse(body.path("expires_at").asText());
+            if (!expires.isAfter(clock.instant())) throw new IllegalStateException();
             log.info("Didit session created environment={} reservation={} session={}",
                     properties.environment(), reservationId, sessionId);
-            Instant expires = body.hasNonNull("expires_at") ? Instant.parse(body.path("expires_at").asText()) : requestedAt.plus(SESSION_LIFETIME);
             return new Created(sessionId, url, expires);
         } catch (RuntimeException failure) {
             // Provider exceptions may include personal details or a signed session URL.
             int status = failure instanceof RestClientResponseException http ? http.getStatusCode().value() : 0;
-            log.warn("Didit create failed environment={} reservation={} httpStatus={} failureType={}",
-                    properties.environment(), reservationId, status, failure.getClass().getSimpleName());
+            log.warn("Didit create failed environment={} reservation={} httpStatus={} failureType={} rejectedFields={}",
+                    properties.environment(), reservationId, status, failure.getClass().getSimpleName(), rejectedFields(failure));
             throw new HostedKycUnavailableException();
         }
     }
@@ -121,8 +124,8 @@ public class HostedKycProvider implements HostedKycProviderPort {
             throw alreadySanitized;
         } catch (RuntimeException failure) {
             int status = failure instanceof RestClientResponseException http ? http.getStatusCode().value() : 0;
-            log.warn("Didit recovery failed environment={} reservation={} httpStatus={} failureType={}",
-                    properties.environment(), reservationId, status, failure.getClass().getSimpleName());
+            log.warn("Didit recovery failed environment={} reservation={} httpStatus={} failureType={} rejectedFields={}",
+                    properties.environment(), reservationId, status, failure.getClass().getSimpleName(), rejectedFields(failure));
             throw new HostedKycUnavailableException();
         }
     }
@@ -134,5 +137,41 @@ public class HostedKycProvider implements HostedKycProviderPort {
             throw new IllegalStateException();
         }
         return url.toString();
+    }
+
+    private List<String> rejectedFields(RuntimeException failure) {
+        var fields = new TreeSet<String>();
+        if (failure instanceof RestClientResponseException http && http.getStatusCode().value() == 400) {
+            try {
+                collectValidationFields(http.getResponseBodyAs(JsonNode.class), fields, 0);
+            } catch (RuntimeException ignored) {
+                // Malformed or unstructured errors stay redacted; never fall back to the raw body.
+            }
+        }
+        return List.copyOf(fields);
+    }
+
+    private void collectValidationFields(JsonNode node, Set<String> fields, int depth) {
+        if (node == null || depth > 4) return;
+        if (node.isArray()) {
+            for (int i = 0; i < Math.min(node.size(), 20); i++) collectValidationFields(node.get(i), fields, depth + 1);
+        } else if (node.isObject()) {
+            var entries = node.fields();
+            for (int i = 0; entries.hasNext() && i < 20; i++) {
+                var entry = entries.next();
+                if (VALIDATION_FIELDS.contains(entry.getKey())) fields.add(entry.getKey());
+                // Support structured field/loc errors without logging their messages or supplied values.
+                if (Set.of("field", "parameter", "loc").contains(entry.getKey())) {
+                    JsonNode location = entry.getValue();
+                    if (location.isTextual() && VALIDATION_FIELDS.contains(location.asText())) fields.add(location.asText());
+                    if (location.isArray()) {
+                        for (JsonNode value : location) {
+                            if (value.isTextual() && VALIDATION_FIELDS.contains(value.asText())) fields.add(value.asText());
+                        }
+                    }
+                }
+                collectValidationFields(entry.getValue(), fields, depth + 1);
+            }
+        }
     }
 }

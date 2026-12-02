@@ -193,7 +193,45 @@ deployment, original provider failure, real recovery URL and real webhook delive
 remain unverified. Apply the central creation-recovery migration before the new KYC
 service and website. No API key, webhook secret, environment or workflow was changed.
 
-## Remaining external verification after recovery changes
+## Create-session HTTP 400 investigation (2026-12-03)
+
+User-supplied production logs confirm a successful empty recovery lookup followed
+by Didit POST /v3/session/ returning HTTP 400. Therefore the observed public 502 is
+the provider adapter's mapped failure, rather than proof of a broken ingress or a
+missing database column. The original provider validation body was not logged, so
+the specific rejected field is not yet established.
+
+Read-only connector checks confirm the intended Sandbox workflow is published at
+version 3 and session_expiration_time remains 2419200. No provider settings changed.
+Created Sandbox session #17 through the connected Didit API using an existing
+backend reservation from the supplied log, with the same workflow, callback,
+initiator callback method and Vietnamese language, omitting a session-lifetime
+override. This uses connector authorization, not the service's API-key POST.
+The existing authenticated KOC resume endpoint then found/attached that same
+session and returned HTTP 200, SANDBOX_NOT_STARTED and a valid verification URL.
+The URL/token was not recorded in shared context or logs. Didit subsequently
+reported one successful webhook delivery (7 total, 6 historical failures).
+No identity approval was issued, no reservation was reset, and Sandbox cannot grant
+real social/invitation eligibility. This verifies recovery and a real delivery,
+not the service's fresh-create path or completion of identity verification.
+
+The compatibility patch omits the redundant per-session expiration override and
+persists Didit's returned expires_at, rejecting absent/expired dates instead of
+assuming a lifetime. HTTP 400 logging adds only allowlisted validation field names;
+raw error text, supplied values, credentials and URLs remain redacted. This keeps
+the payload aligned with the successful connector call and the documented workflow
+default. It does not establish the precise rejected field until fresh creation is
+tested after rollout or structured validation fields are observed.
+
+Verification: all 75 KYC tests passed (apps 54/core 21), zero failures/errors/skips,
+with actual local PostgreSQL/full application startup; bootJar built. HTTP tests
+cover omission of the override, actual workflow expiry, missing/expired response
+expiry and log redaction. The optional deleted schema guard is absent from the JAR.
+The isolated PostgreSQL cluster was stopped after tests. No migration, Secret,
+workflow, environment or signature policy changed. Fresh service-driven creation
+still requires post-deployment verification.
+
+## Remaining external verification after create-payload patch
 
 Deploy the reviewed hosted-service/facade code and both migrations through the team's
 deployment process. Keep the existing webhook configuration. Confirm session creation
