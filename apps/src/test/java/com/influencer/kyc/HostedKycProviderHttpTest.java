@@ -203,6 +203,45 @@ class HostedKycProviderHttpTest {
     }
 
     @Test
+    void diagnosesRejectedWorkflowWithTheSameKeyAndKeepsProviderBodyOutOfLogs() {
+        UUID applicationId = UUID.randomUUID();
+        UUID workflowId = UUID.randomUUID();
+        UUID reservationId = UUID.randomUUID();
+        var diagnosticKey = new AtomicReference<String>();
+        var diagnosticMethod = new AtomicReference<String>();
+        server.createContext("/v3/workflows/" + workflowId + "/", exchange -> {
+            diagnosticKey.set(exchange.getRequestHeaders().getFirst("x-api-key"));
+            diagnosticMethod.set(exchange.getRequestMethod());
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+        });
+        provider = new HostedKycProvider(new DiditProperties("http://127.0.0.1:" + server.getAddress().getPort(), KEY),
+                new HostedKycProperties(true, "sandbox", applicationId.toString(), workflowId.toString(),
+                        "synthetic-webhook-secret", "https://example.com/kyc/complete"),
+                Clock.fixed(NOW, ZoneOffset.UTC));
+        responseStatus = 400;
+        response.set("{\"workflow_id\":[\"private-provider-message\"]}");
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(HostedKycProvider.class);
+        var events = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            assertThatThrownBy(() -> provider.create(reservationId)).isInstanceOf(IllegalStateException.class).hasNoCause();
+            assertThat(diagnosticMethod.get()).isEqualTo("GET");
+            assertThat(diagnosticKey.get()).isEqualTo(apiKeyHeader.get()).isEqualTo(KEY);
+            assertThat(postCount.get()).isEqualTo(1);
+            assertThat(events.list).anySatisfy(event -> assertThat(event.getFormattedMessage())
+                    .contains("applicationId=" + applicationId, "workflowId=" + workflowId,
+                            "reservation=" + reservationId, "lookupHttpStatus=404"));
+            assertThat(events.list).allSatisfy(event -> assertThat(event.getFormattedMessage())
+                    .doesNotContain(KEY, "private-provider-message"));
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
+    }
+
+    @Test
     void logsOnlyAllowedValidationFieldNamesWithoutSecretsOrUrls() {
         var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(HostedKycProvider.class);
         var events = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
