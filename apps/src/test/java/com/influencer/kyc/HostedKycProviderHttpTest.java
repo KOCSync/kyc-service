@@ -27,6 +27,9 @@ class HostedKycProviderHttpTest {
     private final AtomicReference<JsonNode> request = new AtomicReference<>();
     private final AtomicReference<String> apiKeyHeader = new AtomicReference<>();
     private final AtomicReference<String> requestMethod = new AtomicReference<>();
+    private final AtomicReference<String> contentLength = new AtomicReference<>();
+    private final AtomicReference<String> transferEncoding = new AtomicReference<>();
+    private final AtomicInteger requestBytes = new AtomicInteger();
     private final AtomicReference<String> response = new AtomicReference<>();
     private int responseStatus;
     private String responseSessionId;
@@ -63,7 +66,11 @@ class HostedKycProviderHttpTest {
             postCount.incrementAndGet();
             requestMethod.set(exchange.getRequestMethod());
             apiKeyHeader.set(exchange.getRequestHeaders().getFirst("x-api-key"));
-            request.set(new ObjectMapper().readTree(exchange.getRequestBody()));
+            byte[] sent = exchange.getRequestBody().readAllBytes();
+            requestBytes.set(sent.length);
+            contentLength.set(exchange.getRequestHeaders().getFirst("Content-Length"));
+            transferEncoding.set(exchange.getRequestHeaders().getFirst("Transfer-Encoding"));
+            request.set(new ObjectMapper().readTree(sent));
             byte[] bytes = response.get().getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.getResponseHeaders().set("X-Request-ID", "f4bfdb30-073a-406d-a86c-aadeb5670001");
@@ -85,6 +92,9 @@ class HostedKycProviderHttpTest {
         UUID reservation = UUID.randomUUID();
         var created = provider.create(reservation);
         assertThat(requestMethod.get()).isEqualTo("POST");
+        assertThat(requestBytes.get()).isPositive();
+        assertThat(contentLength.get()).isEqualTo(Integer.toString(requestBytes.get()));
+        assertThat(transferEncoding.get()).isNull();
         assertThat(apiKeyHeader.get()).isEqualTo(KEY);
         assertThat(request.get().path("workflow_id").asText()).isEqualTo("synthetic-workflow");
         assertThat(request.get().path("vendor_data").asText()).isEqualTo(reservation.toString());
