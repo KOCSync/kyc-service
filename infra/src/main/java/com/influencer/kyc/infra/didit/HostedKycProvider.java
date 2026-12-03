@@ -1,6 +1,9 @@
 package com.influencer.kyc.infra.didit;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectWriter;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.influencer.kyc.core.application.port.out.HostedKycProviderPort;
 import com.influencer.kyc.core.domain.exception.HostedKycUnavailableException;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -26,6 +29,7 @@ import org.springframework.http.MediaType;
 @ConditionalOnProperty(name = "app.didit.hosted.enabled", havingValue = "true")
 public class HostedKycProvider implements HostedKycProviderPort {
     private static final Logger log = LoggerFactory.getLogger(HostedKycProvider.class);
+    private static final ObjectWriter SESSION_JSON = new ObjectMapper().writer();
     private static final Set<String> VALIDATION_FIELDS = Set.of("workflow_id", "vendor_data", "callback",
             "callback_method", "session_expiration_time", "language", "metadata", "sandbox_scenario");
     private final RestClient client;
@@ -50,12 +54,16 @@ public class HostedKycProvider implements HostedKycProviderPort {
     @Override
     public Created create(UUID reservationId) {
         try {
-            var body = client.post().uri("/v3/session/").contentType(MediaType.APPLICATION_JSON).body(Map.of(
+            byte[] payload = SESSION_JSON.writeValueAsBytes(Map.of(
                     "workflow_id", properties.workflowId(),
                     "vendor_data", reservationId.toString(),
                     "callback", properties.callbackUrl(),
                     "callback_method", "initiator",
-                    "language", "vi")).retrieve().body(JsonNode.class);
+                    "language", "vi"));
+            // Send the complete JSON as a fixed-length body to avoid chunked transfer.
+            var body = client.post().uri("/v3/session/")
+                    .contentType(MediaType.APPLICATION_JSON).contentLength(payload.length)
+                    .body(payload).retrieve().body(JsonNode.class);
             if (body == null) throw new IllegalStateException();
             if (body.hasNonNull("vendor_data") && !reservationId.toString().equals(body.path("vendor_data").asText())) {
                 throw new IllegalStateException();
@@ -72,6 +80,10 @@ public class HostedKycProvider implements HostedKycProviderPort {
             log.info("Didit session created environment={} reservation={} session={}",
                     properties.environment(), reservationId, sessionId);
             return new Created(sessionId, url, expires);
+        } catch (JsonProcessingException failure) {
+            log.warn("Didit session request could not be encoded environment={} reservation={}",
+                    properties.environment(), reservationId);
+            throw new HostedKycUnavailableException();
         } catch (RuntimeException failure) {
             // Provider exceptions may include personal details or a signed session URL.
             int status = failure instanceof RestClientResponseException http ? http.getStatusCode().value() : 0;
