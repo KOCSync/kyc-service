@@ -28,6 +28,7 @@ public class HostedKycProvider implements HostedKycProviderPort {
     private static final Set<String> VALIDATION_FIELDS = Set.of("workflow_id", "vendor_data", "callback",
             "callback_method", "session_expiration_time", "language", "metadata", "sandbox_scenario");
     private final RestClient client;
+    private final RestClient workflowDiagnosticsClient;
     private final HostedKycProperties properties;
     private final Clock clock;
 
@@ -37,6 +38,10 @@ public class HostedKycProvider implements HostedKycProviderPort {
         factory.setReadTimeout(Duration.ofSeconds(20));
         client = RestClient.builder().baseUrl(api.baseUrl()).defaultHeader("x-api-key", api.apiKey())
                 .requestFactory(factory).build();
+        var diagnosticsFactory = new SimpleClientHttpRequestFactory();
+        diagnosticsFactory.setConnectTimeout(Duration.ofSeconds(2));
+        diagnosticsFactory.setReadTimeout(Duration.ofSeconds(2));
+        workflowDiagnosticsClient = client.mutate().requestFactory(diagnosticsFactory).build();
         this.properties = properties;
         this.clock = clock;
     }
@@ -69,10 +74,38 @@ public class HostedKycProvider implements HostedKycProviderPort {
         } catch (RuntimeException failure) {
             // Provider exceptions may include personal details or a signed session URL.
             int status = failure instanceof RestClientResponseException http ? http.getStatusCode().value() : 0;
+            List<String> fields = rejectedFields(failure);
             log.warn("Didit create failed environment={} reservation={} httpStatus={} failureType={} rejectedFields={}",
-                    properties.environment(), reservationId, status, failure.getClass().getSimpleName(), rejectedFields(failure));
+                    properties.environment(), reservationId, status, failure.getClass().getSimpleName(), fields);
+            if (fields.contains("workflow_id")) {
+                logWorkflowAccess(reservationId);
+            }
             throw new HostedKycUnavailableException();
         }
+    }
+
+    private void logWorkflowAccess(UUID reservationId) {
+        String applicationId = safeIdentifier(properties.applicationId());
+        String workflowId = safeIdentifier(properties.workflowId());
+        int lookupStatus = 0;
+        if (!"invalid".equals(workflowId)) {
+            try {
+                // Probe with the same key as session creation. Reading a workflow can require a separate scope.
+                lookupStatus = workflowDiagnosticsClient.get().uri("/v3/workflows/{id}/", workflowId)
+                        .retrieve().toBodilessEntity().getStatusCode().value();
+            } catch (RestClientResponseException response) {
+                lookupStatus = response.getStatusCode().value();
+            } catch (RuntimeException ignored) {
+                // Zero means no usable HTTP response. Preserve the original session creation error.
+            }
+        }
+        log.warn("Didit workflow diagnostic environment={} reservation={} applicationId={} workflowId={} lookupHttpStatus={}",
+                properties.environment(), reservationId, applicationId, workflowId, lookupStatus);
+    }
+
+    private static String safeIdentifier(String value) {
+        return value != null && value.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+                ? value : "invalid";
     }
 
     @Override
