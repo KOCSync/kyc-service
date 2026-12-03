@@ -96,6 +96,29 @@ class HostedKycPostgresIntegrationTest {
     }
 
     @Test
+    void demoGrantsOnlySignedApprovalAndCanBeDisabledWithoutRewritingSandboxRows() throws Exception {
+        UUID koc = UUID.randomUUID();
+        var session = service.start(koc);
+        var demo = new HostedKycService(sessions, provider, "sandbox", clock, true);
+        var demoBeans = new StaticListableBeanFactory(java.util.Map.of("service", demo));
+        var demoHttp = MockMvcBuilders.standaloneSetup(
+                new InternalKycController(INTERNAL_SECRET, demoBeans.getBeanProvider(HostedKycService.class)))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        byte[] body = payload(session.sessionId(), "sandbox", "Approved", NOW.getEpochSecond() - 1);
+        deliver(body, "0".repeat(64), NOW.getEpochSecond(), 401);
+        demoHttp.perform(get("/api/v1/internal/records/{id}", koc).header("X-Internal-Secret", INTERNAL_SECRET))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("SANDBOX_NOT_STARTED"));
+        deliver(body, sign(body), NOW.getEpochSecond(), 204);
+        demoHttp.perform(get("/api/v1/internal/records/{id}", koc).header("X-Internal-Secret", INTERNAL_SECRET))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("APPROVED"));
+        assertThat(jdbc.queryForMap("SELECT environment,status FROM hosted_kyc_sessions WHERE koc_id=?", koc))
+                .containsEntry("environment", "sandbox").containsEntry("status", "APPROVED");
+        mvc.perform(get("/api/v1/internal/records/{id}", koc).header("X-Internal-Secret", INTERNAL_SECRET))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("SANDBOX_APPROVED"));
+        verify(provider, times(1)).create(any());
+    }
+
+    @Test
     void signedHttpDeliveryPersistsSandboxResultAndDuplicateIsIdempotent() throws Exception {
         UUID koc = UUID.randomUUID();
         var session = service.start(koc);

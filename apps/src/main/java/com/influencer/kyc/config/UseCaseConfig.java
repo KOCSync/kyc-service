@@ -5,6 +5,7 @@ import com.influencer.kyc.core.application.port.out.HostedKycPort;
 import com.influencer.kyc.core.application.port.out.HostedKycProviderPort;
 import com.influencer.kyc.infra.didit.HostedKycProperties;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -20,8 +21,9 @@ public class UseCaseConfig {
     @Bean
     @ConditionalOnProperty(name = "app.didit.hosted.enabled", havingValue = "true")
     HostedKycService hostedKycService(HostedKycPort sessions, HostedKycProviderPort provider,
-                                     HostedKycProperties settings, Clock clock) {
-        return new HostedKycService(sessions, provider, settings.environment(), clock);
+                                     HostedKycProperties settings, Clock clock,
+                                     @Value("${app.didit.hosted.allow-sandbox-approval:false}") boolean allowSandboxApproval) {
+        return new HostedKycService(sessions, provider, settings.environment(), clock, allowSandboxApproval);
     }
 
     @Bean

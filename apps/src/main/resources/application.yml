@@ -39,6 +39,7 @@ app:
     hosted:
       enabled: ${DIDIT_HOSTED_ENABLED:false}
       environment: ${DIDIT_ENVIRONMENT:sandbox}
+      allow-sandbox-approval: ${DIDIT_ALLOW_SANDBOX_APPROVAL:false}
       application-id: ${DIDIT_APPLICATION_ID:}
       workflow-id: ${DIDIT_WORKFLOW_ID:}
       webhook-secret: ${DIDIT_WEBHOOK_SECRET:}
