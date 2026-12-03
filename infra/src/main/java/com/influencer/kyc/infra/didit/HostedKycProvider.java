@@ -85,7 +85,7 @@ public class HostedKycProvider implements HostedKycProviderPort {
         }
     }
 
-    private void logWorkflowAccess(UUID reservationId, String rejectionReason) {
+    private void logWorkflowAccess(UUID reservationId, WorkflowEvidence evidence) {
         String applicationId = safeIdentifier(properties.applicationId());
         String workflowId = safeIdentifier(properties.workflowId());
         int lookupStatus = 0;
@@ -100,37 +100,91 @@ public class HostedKycProvider implements HostedKycProviderPort {
                 // Zero means no usable HTTP response. Preserve the original session creation error.
             }
         }
-        log.warn("Didit workflow diagnostic environment={} reservation={} applicationId={} workflowId={} lookupHttpStatus={} workflowRejection={}",
-                properties.environment(), reservationId, applicationId, workflowId, lookupStatus, rejectionReason);
+        log.warn("Didit workflow diagnostic environment={} reservation={} applicationId={} workflowId={} lookupHttpStatus={} workflowRejection={} providerCode={} workflowMessage={} createRequestId={}",
+                properties.environment(), reservationId, applicationId, workflowId, lookupStatus, evidence.reason(),
+                evidence.code(), evidence.message(), evidence.requestId());
     }
 
-    private static String workflowRejectionReason(RuntimeException failure) {
-        if (!(failure instanceof RestClientResponseException http)) return "UNCLASSIFIED";
+    private record WorkflowEvidence(String reason, String code, String message, String requestId) {}
+
+    private static WorkflowEvidence workflowRejectionReason(RuntimeException failure) {
+        var http = (RestClientResponseException) failure; // rejectedFields only accepts HTTP 400
+        String requestId = http.getResponseHeaders() == null ? null : http.getResponseHeaders().getFirst("X-Request-ID");
+        String reference = safeRequestId(requestId);
         try {
             JsonNode body = http.getResponseBodyAs(JsonNode.class);
-            JsonNode field = body == null ? null : body.findValue("workflow_id");
-            if (field == null) return "UNCLASSIFIED";
-            String reason = field.toString().toLowerCase(Locale.ROOT);
-            // Report only fixed categories. The provider response can contain sensitive values.
-            if (reason.contains("not published") || reason.contains("no published") || reason.contains("unpublished")) {
-                return "NOT_PUBLISHED";
+            if ("-".equals(reference) && body != null) reference = safeRequestId(body.path("request_id").asText());
+            JsonNode field = workflowError(body, 0);
+            if (field != null && field.isArray() && !field.isEmpty()) field = field.get(0);
+            if (field != null) {
+                String message = field.isTextual() ? field.asText() : field.path("message").asText(field.path("msg").asText(field.path("detail").asText("")));
+                String code = field.path("code").asText(field.path("type").asText(body.path("code").asText("")));
+                String safeCode = filteredWords(code.replace('_', ' '));
+                return new WorkflowEvidence(classifyWorkflow((code + " " + message).toLowerCase(Locale.ROOT).replace('_', ' ')),
+                        safeCode, filteredWords(message), reference);
             }
-            if (reason.contains("archived") || reason.contains("inactive") || reason.contains("not active")) {
-                return "INACTIVE";
-            }
-            if (reason.contains("permission") || reason.contains("access denied")
-                    || reason.contains("not allowed") || reason.contains("does not belong")) {
-                return "ACCESS_DENIED";
-            }
-            if (reason.contains("not found") || reason.contains("does not exist")
-                    || reason.contains("not a valid choice")) {
-                return "NOT_FOUND_OR_INVALID_CHOICE";
-            }
-            if (reason.contains("not a valid uuid") || reason.contains("invalid uuid")) return "INVALID_UUID";
         } catch (RuntimeException ignored) {
-            // Leave unrecognized provider formats redacted.
+            // The request reference remains available even for an unfamiliar response format.
         }
+        return new WorkflowEvidence("UNCLASSIFIED", "-", "-", reference);
+    }
+
+    private static JsonNode workflowError(JsonNode node, int depth) {
+        if (node == null || !node.isContainerNode() || depth > 4) return null;
+        if (node.has("workflow_id")) return node.get("workflow_id");
+        for (String key : List.of("field", "parameter", "loc")) {
+            JsonNode location = node.path(key);
+            if ("workflow_id".equals(location.asText())) return node;
+            for (JsonNode item : location) if ("workflow_id".equals(item.asText())) return node;
+        }
+        int inspected = 0;
+        for (JsonNode child : node) {
+            if (++inspected > 20) break;
+            JsonNode found = workflowError(child, depth + 1);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    // Output only known validation vocabulary. Unknown words, values and URLs never reach the log.
+    private static final Set<String> VOCABULARY = Set.of(("workflow workflow_id application account sandbox live version published unpublished " +
+            "draft archived inactive active disabled enabled valid invalid uuid required missing field choice found not no " +
+            "for this the is a an does exist belong to has access denied permission allowed available unavailable " +
+            "limit exceeded validation error type value unknown insufficient credits balance unsupported plan " +
+            "string parsing input should be selected configured environment only in with your id").split(" "));
+
+    private static String filteredWords(String value) {
+        if (value.isBlank()) return "-";
+        return java.util.Arrays.stream(value.toLowerCase(Locale.ROOT).split("\\s+", 33)).limit(32)
+                .map(word -> word.replaceFirst("[.,:;]$", ""))
+                .map(word -> VOCABULARY.contains(word) ? word : "[redacted]")
+                .collect(java.util.stream.Collectors.joining(" "));
+    }
+
+    private static String classifyWorkflow(String reason) {
+        // Report only fixed categories. The provider response can contain sensitive values.
+        if (reason.contains("not published") || reason.contains("no published") || reason.contains("unpublished")) {
+            return "NOT_PUBLISHED";
+        }
+        if (reason.contains("archived") || reason.contains("inactive") || reason.contains("not active")) {
+            return "INACTIVE";
+        }
+        if (reason.contains("permission") || reason.contains("access denied")
+                || reason.contains("not allowed") || reason.contains("does not belong")) {
+            return "ACCESS_DENIED";
+        }
+        if (reason.contains("not found") || reason.contains("does not exist")
+                || reason.contains("not a valid choice")) {
+            return "NOT_FOUND_OR_INVALID_CHOICE";
+        }
+        if (reason.contains("not a valid uuid") || reason.contains("invalid uuid")) return "INVALID_UUID";
         return "UNCLASSIFIED";
+    }
+
+    private static String safeRequestId(String value) {
+        if (value == null) return "-";
+        if (value.matches("req_[A-Za-z0-9]{16,40}")) return value;
+        return "invalid".equals(safeIdentifier(value)) ? "-" : value;
     }
 
     private static String safeIdentifier(String value) {

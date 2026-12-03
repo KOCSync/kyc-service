@@ -66,6 +66,7 @@ class HostedKycProviderHttpTest {
             request.set(new ObjectMapper().readTree(exchange.getRequestBody()));
             byte[] bytes = response.get().getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set("X-Request-ID", "f4bfdb30-073a-406d-a86c-aadeb5670001");
             exchange.sendResponseHeaders(responseStatus, bytes.length);
             try (var output = exchange.getResponseBody()) { output.write(bytes); }
         });
@@ -220,7 +221,9 @@ class HostedKycProviderHttpTest {
                         "synthetic-webhook-secret", "https://example.com/kyc/complete"),
                 Clock.fixed(NOW, ZoneOffset.UTC));
         responseStatus = 400;
-        response.set("{\"workflow_id\":[\"No published version for private-provider-message\"]}");
+        response.set("{\"detail\":[{\"loc\":[\"body\",\"workflow_id\"],\"type\":\"validation_error\","
+                + "\"msg\":\"No published version for private-provider-message https://secret.invalid/hidden\","
+                + "\"input\":\"secret-input\"}]}");
         var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(HostedKycProvider.class);
         var events = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
         events.start();
@@ -232,9 +235,11 @@ class HostedKycProviderHttpTest {
             assertThat(postCount.get()).isEqualTo(1);
             assertThat(events.list).anySatisfy(event -> assertThat(event.getFormattedMessage())
                     .contains("applicationId=" + applicationId, "workflowId=" + workflowId,
-                            "reservation=" + reservationId, "lookupHttpStatus=404", "workflowRejection=NOT_PUBLISHED"));
+                            "reservation=" + reservationId, "lookupHttpStatus=404", "workflowRejection=NOT_PUBLISHED",
+                            "providerCode=validation error", "workflowMessage=no published version for [redacted]",
+                            "createRequestId=f4bfdb30-073a-406d-a86c-aadeb5670001"));
             assertThat(events.list).allSatisfy(event -> assertThat(event.getFormattedMessage())
-                    .doesNotContain(KEY, "private-provider-message"));
+                    .doesNotContain(KEY, "private-provider-message", "secret.invalid", "secret-input"));
         } finally {
             logger.detachAppender(events);
             events.stop();
