@@ -15,6 +15,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -78,13 +79,13 @@ public class HostedKycProvider implements HostedKycProviderPort {
             log.warn("Didit create failed environment={} reservation={} httpStatus={} failureType={} rejectedFields={}",
                     properties.environment(), reservationId, status, failure.getClass().getSimpleName(), fields);
             if (fields.contains("workflow_id")) {
-                logWorkflowAccess(reservationId);
+                logWorkflowAccess(reservationId, workflowRejectionReason(failure));
             }
             throw new HostedKycUnavailableException();
         }
     }
 
-    private void logWorkflowAccess(UUID reservationId) {
+    private void logWorkflowAccess(UUID reservationId, String rejectionReason) {
         String applicationId = safeIdentifier(properties.applicationId());
         String workflowId = safeIdentifier(properties.workflowId());
         int lookupStatus = 0;
@@ -99,8 +100,37 @@ public class HostedKycProvider implements HostedKycProviderPort {
                 // Zero means no usable HTTP response. Preserve the original session creation error.
             }
         }
-        log.warn("Didit workflow diagnostic environment={} reservation={} applicationId={} workflowId={} lookupHttpStatus={}",
-                properties.environment(), reservationId, applicationId, workflowId, lookupStatus);
+        log.warn("Didit workflow diagnostic environment={} reservation={} applicationId={} workflowId={} lookupHttpStatus={} workflowRejection={}",
+                properties.environment(), reservationId, applicationId, workflowId, lookupStatus, rejectionReason);
+    }
+
+    private static String workflowRejectionReason(RuntimeException failure) {
+        if (!(failure instanceof RestClientResponseException http)) return "UNCLASSIFIED";
+        try {
+            JsonNode body = http.getResponseBodyAs(JsonNode.class);
+            JsonNode field = body == null ? null : body.findValue("workflow_id");
+            if (field == null) return "UNCLASSIFIED";
+            String reason = field.toString().toLowerCase(Locale.ROOT);
+            // Report only fixed categories. The provider response can contain sensitive values.
+            if (reason.contains("not published") || reason.contains("no published") || reason.contains("unpublished")) {
+                return "NOT_PUBLISHED";
+            }
+            if (reason.contains("archived") || reason.contains("inactive") || reason.contains("not active")) {
+                return "INACTIVE";
+            }
+            if (reason.contains("permission") || reason.contains("access denied")
+                    || reason.contains("not allowed") || reason.contains("does not belong")) {
+                return "ACCESS_DENIED";
+            }
+            if (reason.contains("not found") || reason.contains("does not exist")
+                    || reason.contains("not a valid choice")) {
+                return "NOT_FOUND_OR_INVALID_CHOICE";
+            }
+            if (reason.contains("not a valid uuid") || reason.contains("invalid uuid")) return "INVALID_UUID";
+        } catch (RuntimeException ignored) {
+            // Leave unrecognized provider formats redacted.
+        }
+        return "UNCLASSIFIED";
     }
 
     private static String safeIdentifier(String value) {

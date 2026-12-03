@@ -220,7 +220,7 @@ class HostedKycProviderHttpTest {
                         "synthetic-webhook-secret", "https://example.com/kyc/complete"),
                 Clock.fixed(NOW, ZoneOffset.UTC));
         responseStatus = 400;
-        response.set("{\"workflow_id\":[\"private-provider-message\"]}");
+        response.set("{\"workflow_id\":[\"No published version for private-provider-message\"]}");
         var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(HostedKycProvider.class);
         var events = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
         events.start();
@@ -232,7 +232,7 @@ class HostedKycProviderHttpTest {
             assertThat(postCount.get()).isEqualTo(1);
             assertThat(events.list).anySatisfy(event -> assertThat(event.getFormattedMessage())
                     .contains("applicationId=" + applicationId, "workflowId=" + workflowId,
-                            "reservation=" + reservationId, "lookupHttpStatus=404"));
+                            "reservation=" + reservationId, "lookupHttpStatus=404", "workflowRejection=NOT_PUBLISHED"));
             assertThat(events.list).allSatisfy(event -> assertThat(event.getFormattedMessage())
                     .doesNotContain(KEY, "private-provider-message"));
         } finally {
