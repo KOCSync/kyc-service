@@ -67,7 +67,7 @@ public class InternalKycController {
         assertSecret(secret);
         var service = hosted.getIfAvailable();
         var session = service == null ? java.util.Optional.<HostedKycPort.Session>empty() : service.get(kocId);
-        return new KycRecordResponse(kocId, session.map(HostedKycPort.Session::effectiveStatus).orElse("NOT_STARTED"),
+        return new KycRecordResponse(kocId, session.map(value -> service.effectiveStatus(value)).orElse("NOT_STARTED"),
                 null, session.map(HostedKycPort.Session::documentHash).orElse(null));
     }
 

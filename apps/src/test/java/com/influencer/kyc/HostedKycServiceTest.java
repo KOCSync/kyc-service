@@ -22,6 +22,40 @@ class HostedKycServiceTest {
             Clock.fixed(now, ZoneOffset.UTC));
 
     @Test
+    void demoApprovalIsOptInAndPreservesProviderEvidence() {
+        var approved = new HostedKycPort.Session(kocId, UUID.randomUUID(), "sandbox",
+                "session", null, "APPROVED", now);
+        var demo = new HostedKycService(sessions, provider, "sandbox", Clock.fixed(now, ZoneOffset.UTC), true);
+        assertThat(service.effectiveStatus(approved)).isEqualTo("SANDBOX_APPROVED");
+        assertThat(demo.effectiveStatus(approved)).isEqualTo("APPROVED");
+        assertThat(approved.environment()).isEqualTo("sandbox");
+        assertThat(approved.effectiveStatus()).isEqualTo("SANDBOX_APPROVED");
+        verifyNoInteractions(sessions, provider);
+    }
+
+    @Test
+    void demoCannotApprovePendingFailedOrUnboundSessions() {
+        var demo = new HostedKycService(sessions, provider, "sandbox", Clock.fixed(now, ZoneOffset.UTC), true);
+        for (String status : new String[]{"NOT_STARTED", "CREATING", "IN_PROGRESS", "AWAITING_WEBHOOK",
+                "IN_REVIEW", "DECLINED", "EXPIRED", "ABANDONED"}) {
+            var session = new HostedKycPort.Session(kocId, UUID.randomUUID(), "sandbox",
+                    "session", null, status, now);
+            assertThat(demo.effectiveStatus(session)).isEqualTo("SANDBOX_" + status);
+        }
+        var unbound = new HostedKycPort.Session(kocId, UUID.randomUUID(), "sandbox", null, null, "APPROVED", now);
+        assertThat(demo.effectiveStatus(unbound)).isEqualTo("SANDBOX_APPROVED");
+    }
+
+    @Test
+    void demoDoesNotChangeLiveDecisions() {
+        var demo = new HostedKycService(sessions, provider, "live", Clock.fixed(now, ZoneOffset.UTC), true);
+        for (String status : new String[]{"APPROVED", "DECLINED", "IN_PROGRESS"}) {
+            var session = new HostedKycPort.Session(kocId, UUID.randomUUID(), "live", "session", null, status, now);
+            assertThat(demo.effectiveStatus(session)).isEqualTo(status);
+        }
+    }
+
+    @Test
     void repeatedRequestReusesTheSameSessionWithoutCallingProvider() {
         var existing = new HostedKycPort.Session(kocId, UUID.randomUUID(), "sandbox",
                 "session", "https://verify.didit.me/session/test", "IN_PROGRESS", now.plusSeconds(60));

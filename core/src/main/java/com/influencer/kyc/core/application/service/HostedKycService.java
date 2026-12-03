@@ -11,9 +11,15 @@ public class HostedKycService {
     private final HostedKycProviderPort provider;
     private final String environment;
     private final Clock clock;
+    private final boolean allowSandboxApproval;
 
     public HostedKycService(HostedKycPort sessions, HostedKycProviderPort provider,
                             String environment, Clock clock) {
+        this(sessions, provider, environment, clock, false);
+    }
+
+    public HostedKycService(HostedKycPort sessions, HostedKycProviderPort provider,
+                            String environment, Clock clock, boolean allowSandboxApproval) {
         if (!"sandbox".equals(environment) && !"live".equals(environment)) {
             throw new IllegalArgumentException("Invalid KYC environment");
         }
@@ -21,10 +27,20 @@ public class HostedKycService {
         this.provider = provider;
         this.environment = environment;
         this.clock = clock;
+        this.allowSandboxApproval = allowSandboxApproval;
     }
 
     public Optional<HostedKycPort.Session> get(UUID kocId) {
         return sessions.find(kocId, environment);
+    }
+
+    /** Demo eligibility is reversible; persisted provider status and environment stay untouched. */
+    public String effectiveStatus(HostedKycPort.Session session) {
+        if (allowSandboxApproval && "sandbox".equals(session.environment())
+                && session.sessionId() != null && "APPROVED".equals(session.status())) {
+            return "APPROVED";
+        }
+        return session.effectiveStatus();
     }
 
     public HostedKycPort.Session start(UUID kocId) {

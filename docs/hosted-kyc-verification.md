@@ -238,3 +238,20 @@ deployment process. Keep the existing webhook configuration. Confirm session cre
 returns a bound Sandbox session, complete that session, inspect the provider delivery
 response, and verify the production row and KOC status show SANDBOX_APPROVED while
 social verification and real invitation permissions remain locked.
+
+## Demo approval override — 2026-12-03
+
+The user explicitly changed the earlier Sandbox eligibility requirement for the
+demonstration. `DIDIT_ALLOW_SANDBOX_APPROVAL=true` now permits the internal record
+API to expose `APPROVED` for a bound Sandbox session whose provider status is
+already `APPROVED`. KOC status, OAuth and invitation eligibility consume this same
+record API. Pending/rejected/ambiguous/unbound sessions do not gain approval.
+
+The flag defaults to false in source. The dev KYC GitOps deployment enables it for
+the requested demonstration. Disable it after the demo to restore
+`SANDBOX_APPROVED`; no database rewriting, new session or repeated identity capture
+is needed. PostgreSQL keeps `environment=sandbox` and the original provider status.
+This is demo eligibility, not evidence that a Live identity verification occurred.
+API Key, workflow, webhook secret, signature validation, event idempotency and
+session reservation/recovery are unchanged. Historical isolation assertions above
+describe the default policy; the opt-in override supersedes them only for the demo.
