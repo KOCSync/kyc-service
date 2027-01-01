@@ -2,6 +2,7 @@ package com.influencer.kyc.core.application.service;
 
 import com.influencer.kyc.core.application.port.out.HostedKycPort;
 import com.influencer.kyc.core.application.port.out.HostedKycProviderPort;
+import com.influencer.kyc.core.domain.exception.KycSessionExpiredException;
 import java.time.Clock;
 import java.util.Optional;
 import java.util.UUID;
@@ -76,7 +77,7 @@ public class HostedKycService {
             return session;
         }
         if (session.canRenew(clock.instant())) {
-            throw new IllegalStateException("Phiên KYC đã hết hạn. Vui lòng liên hệ hỗ trợ.");
+            throw new KycSessionExpiredException("Phiên KYC đã hết hạn. Vui lòng liên hệ hỗ trợ.");
         }
         return session;
     }

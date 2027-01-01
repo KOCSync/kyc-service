@@ -7,7 +7,6 @@ import com.influencer.kyc.core.application.port.out.HostedKycProviderPort;
 import com.influencer.kyc.core.application.service.HostedKycService;
 import com.influencer.kyc.core.domain.exception.HostedKycUnavailableException;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -30,6 +29,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -259,8 +259,6 @@ class InternalKycControllerRequestTest {
             mvc.perform(post(BASE + "/sessions/abc")).andExpect(status().isBadRequest());
         }
 
-        @Disabled("BUG: thiếu kocId ở path (POST /sessions/) → NoResourceFoundException rơi vào handleAny(Throwable)"
-                + " → 500; mong đợi 404")
         @Test
         void missingKocIdPathIsNotFound() throws Exception {
             mvc.perform(withSecret(post(BASE + "/sessions/"))).andExpect(status().isNotFound());
@@ -284,9 +282,6 @@ class InternalKycControllerRequestTest {
                     .andExpect(jsonPath("$.code").value("KYC_HTTP_502"));
         }
 
-        @Disabled("BUG: phiên hết hạn nhưng renew thất bại → HostedKycService.requireReady ném IllegalStateException"
-                + " → GlobalExceptionHandler.handleAny trả 500 SYS_001 'Internal server error' (mất message);"
-                + " mong đợi 409 kèm message 'Phiên KYC đã hết hạn...'")
         @Test
         void expiredSessionThatCannotRenewIsConflict() throws Exception {
             var expired = session("EXPIRED", "sess-old", NOW.minusSeconds(60), null);
@@ -294,24 +289,17 @@ class InternalKycControllerRequestTest {
             when(sessions.renew(eq(KOC), any(), any(), eq("sandbox"), eq(NOW))).thenReturn(false);
             mvc.perform(withSecret(post(BASE + "/sessions/" + KOC)))
                     .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("KYC_001"))
                     .andExpect(jsonPath("$.message").value("Phiên KYC đã hết hạn. Vui lòng liên hệ hỗ trợ."));
+            verifyNoInteractions(provider);
         }
 
-        @Test
-        void expiredSessionThatCannotRenewCurrentlyReturns500() throws Exception {
-            // Ghi nhận hành vi hiện tại của BUG phía trên (để thấy khi ai đó sửa).
-            var expired = session("EXPIRED", "sess-old", NOW.minusSeconds(60), null);
-            when(sessions.find(KOC, "sandbox")).thenReturn(Optional.of(expired));
-            when(sessions.renew(eq(KOC), any(), any(), eq("sandbox"), eq(NOW))).thenReturn(false);
-            mvc.perform(withSecret(post(BASE + "/sessions/" + KOC)))
-                    .andExpect(status().isInternalServerError())
-                    .andExpect(jsonPath("$.code").value("SYS_001"));
-        }
-
-        @Disabled("BUG: method không hỗ trợ (GET /sessions/{id}) rơi vào handleAny(Throwable) → 500; mong đợi 405")
         @Test
         void wrongMethodIsMethodNotAllowed() throws Exception {
-            mvc.perform(withSecret(get(BASE + "/sessions/" + KOC))).andExpect(status().isMethodNotAllowed());
+            mvc.perform(withSecret(get(BASE + "/sessions/" + KOC))).andExpect(status().isMethodNotAllowed())
+                    .andExpect(header().string("Allow", "POST"))
+                    .andExpect(jsonPath("$.code").value("KYC_HTTP_405"));
+            verifyNoInteractions(sessions, provider);
         }
     }
 
@@ -373,21 +361,12 @@ class InternalKycControllerRequestTest {
             verifyNoInteractions(sessions);
         }
 
-        @Disabled("BUG: thiếu kocId ở path (GET /records/) → NoResourceFoundException rơi vào handleAny(Throwable)"
-                + " → 500; mong đợi 404")
         @Test
         void missingKocIdPathIsNotFound() throws Exception {
-            mvc.perform(withSecret(get(BASE + "/records/"))).andExpect(status().isNotFound());
+            mvc.perform(withSecret(get(BASE + "/records/"))).andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.code").value("KYC_HTTP_404"));
         }
 
-        @Test
-        void unmatchedPathCurrentlyReturns500() throws Exception {
-            // Ghi nhận hành vi hiện tại của BUG phía trên.
-            mvc.perform(withSecret(get(BASE + "/records/"))).andExpect(status().isInternalServerError())
-                    .andExpect(jsonPath("$.code").value("SYS_001"));
-        }
-
-        @Disabled("BUG: method không hỗ trợ (POST /records/{id}) rơi vào handleAny(Throwable) → 500; mong đợi 405")
         @Test
         void wrongMethodIsMethodNotAllowed() throws Exception {
             mvc.perform(withSecret(post(BASE + "/records/" + KOC))).andExpect(status().isMethodNotAllowed());

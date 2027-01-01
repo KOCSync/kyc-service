@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.influencer.kyc.core.application.port.out.HostedKycPort;
 import com.influencer.kyc.core.application.port.in.HostedKycWebhookUseCase;
+import com.influencer.kyc.core.domain.exception.DiditException;
+import com.influencer.kyc.core.domain.exception.InvalidWebhookPayloadException;
 import com.influencer.kyc.core.domain.model.KycStatus;
 import com.influencer.kyc.core.domain.util.DocumentHash;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -75,7 +77,14 @@ public class HostedKycWebhook implements HostedKycWebhookUseCase {
             log.warn("Didit webhook rejected environment={} stage=workflow httpStatus=401", properties.environment());
             throw new SecurityException("Unexpected Didit workflow");
         }
-        String status = KycStatus.fromDidit(payload.path("status").asText()).name();
+        String status;
+        try {
+            status = KycStatus.fromDidit(payload.path("status").asText()).name();
+        } catch (DiditException unknownStatus) {
+            // Đã ký hợp lệ nhưng status thiếu/lạ: dữ liệu đầu vào sai → 400, không đổi trạng thái KYC.
+            log.warn("Didit webhook rejected environment={} stage=status httpStatus=400", properties.environment());
+            throw new InvalidWebhookPayloadException(unknownStatus.getMessage());
+        }
         long eventTime = payload.path("created_at").asLong(-1);
         if (eventTime < 0 || eventTime > clock.instant().getEpochSecond() + 300) {
             throw new SecurityException("Invalid Didit event time");
