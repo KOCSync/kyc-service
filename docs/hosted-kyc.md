@@ -39,6 +39,10 @@ application, environment and workflow before updating a known session.
 Duplicate or older events do not overwrite a newer decision.
 For equal event times, a final outcome advances an intermediate state and a
 decline/expiry takes precedence over approval.
+Didit status matching ignores case and extra whitespace ("Kyc Expired" = "KYC Expired").
+A signed status.updated event whose status is missing, null, blank or not a string
+returns 400. A signed event with a status string that is not one of the 10 known
+Didit statuses returns 503 so Didit retries; no KYC state changes in either case.
 
 Sandbox statuses are returned as SANDBOX_APPROVED, SANDBOX_IN_PROGRESS, etc.
 Only a live session can return APPROVED, which the existing social OAuth and
