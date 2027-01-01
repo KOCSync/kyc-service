@@ -9,7 +9,6 @@ import com.influencer.kyc.core.application.port.out.HostedKycPort;
 import com.influencer.kyc.infra.didit.HostedKycProperties;
 import com.influencer.kyc.infra.didit.HostedKycWebhook;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -379,22 +378,25 @@ class DiditWebhookRequestTest {
             verifyNoInteractions(sessions);
         }
 
-        @Disabled("BUG: webhook đã ký hợp lệ nhưng status lạ/thiếu → KycStatus.fromDidit ném DiditException"
-                + " → GlobalExceptionHandler trả 500 SYS_001; mong đợi 400/422 (dữ liệu đầu vào sai)")
         @ParameterizedTest(name = "status ''{0}'' → 400")
-        @ValueSource(strings = {"approved", "APPROVED", "Unknown", ""})
+        @ValueSource(strings = {"approved", "APPROVED", "Unknown", "", "   "})
         void unknownDiditStatusIsBadRequest(String diditStatus) throws Exception {
-            sendSigned(envelope("sandbox", diditStatus)).andExpect(status().isBadRequest());
+            sendSigned(envelope("sandbox", diditStatus)).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("KYC_HTTP_400"));
+            verifyNoInteractions(sessions);
         }
 
         @Test
-        void unknownDiditStatusCurrentlyReturns500() throws Exception {
-            // Ghi nhận hành vi hiện tại của BUG phía trên.
-            sendSigned(envelope("sandbox", "Unknown")).andExpect(status().isInternalServerError())
-                    .andExpect(jsonPath("$.code").value("SYS_001"));
-            var node = envelope();
-            node.remove("status");
-            sendSigned(node).andExpect(status().isInternalServerError());
+        void missingOrNonTextStatusIsBadRequestAndChangesNothing() throws Exception {
+            var missing = envelope();
+            missing.remove("status");
+            sendSigned(missing).andExpect(status().isBadRequest());
+            var nullStatus = envelope();
+            nullStatus.putNull("status");
+            sendSigned(nullStatus).andExpect(status().isBadRequest());
+            var objectStatus = envelope();
+            objectStatus.putObject("status").put("value", "Approved");
+            sendSigned(objectStatus).andExpect(status().isBadRequest());
             verifyNoInteractions(sessions);
         }
     }

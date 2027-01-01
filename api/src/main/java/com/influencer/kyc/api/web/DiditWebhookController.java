@@ -1,6 +1,7 @@
 package com.influencer.kyc.api.web;
 
 import com.influencer.kyc.core.application.port.in.HostedKycWebhookUseCase;
+import com.influencer.kyc.core.domain.exception.InvalidWebhookPayloadException;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -27,6 +28,8 @@ public class DiditWebhookController {
             handler.acceptSigned(raw, signature, signatureV2, timestamp);
         } catch (SecurityException rejected) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        } catch (InvalidWebhookPayloadException invalid) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, invalid.getMessage());
         } catch (IllegalStateException unavailable) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         }
