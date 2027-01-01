@@ -2,11 +2,14 @@ package com.influencer.kyc.core.domain.model;
 
 import com.influencer.kyc.core.domain.exception.DiditException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Map status Didit → KycStatus (strict, case-sensitive, đủ 10 giá trị). */
+/** Map status Didit → KycStatus (đủ 10 giá trị, không phân biệt hoa thường/khoảng trắng). */
 class KycStatusTest {
 
     @Test
@@ -23,16 +26,37 @@ class KycStatusTest {
         assertThat(KycStatus.fromDidit("Kyc Expired")).isEqualTo(KycStatus.KYC_EXPIRED);
     }
 
+    @ParameterizedTest(name = "''{0}'' → {1}")
+    @CsvSource(delimiter = '|', value = {
+            "approved|APPROVED",
+            "APPROVED|APPROVED",
+            "' Approved '|APPROVED",
+            "Kyc Expired|KYC_EXPIRED",
+            "KYC Expired|KYC_EXPIRED",
+            "kyc expired|KYC_EXPIRED",
+            "'KYC   Expired'|KYC_EXPIRED",
+            "'In<TAB>Review'|IN_REVIEW",
+            "NOT STARTED|NOT_STARTED",
+            "awaiting user|AWAITING_USER",
+            "'  in progress<LF>'|IN_PROGRESS",
+            "'Kyc<NBSP>Expired'|KYC_EXPIRED",
+            "'<NBSP>Approved<NBSP>'|APPROVED"
+    })
+    void matchingIgnoresCaseAndExtraWhitespace(String raw, KycStatus expected) {
+        String diditStatus = raw.replace("<TAB>", "\t").replace("<LF>", "\n").replace("<NBSP>", "\u00A0");
+        assertThat(KycStatus.fromDidit(diditStatus)).isEqualTo(expected);
+    }
+
+    @ParameterizedTest(name = "''{0}'' → DiditException")
+    @ValueSource(strings = {"Something Else", "Approvedd", "KycExpired", "Kyc_Expired", "InReview",
+            "Not-Started", "Pending", "", "   ", "\t", "\u00A0", "\u2003"})
+    void unknownOrBlank_failsClearly(String diditStatus) {
+        assertThatThrownBy(() -> KycStatus.fromDidit(diditStatus))
+                .isInstanceOf(DiditException.class);
+    }
+
     @Test
-    void unknownOrWrongCase_failsClearly() {
-        assertThatThrownBy(() -> KycStatus.fromDidit("approved"))
-                .isInstanceOf(DiditException.class);
-        assertThatThrownBy(() -> KycStatus.fromDidit("Approved "))
-                .isInstanceOf(DiditException.class);
-        assertThatThrownBy(() -> KycStatus.fromDidit("Something Else"))
-                .isInstanceOf(DiditException.class);
-        assertThatThrownBy(() -> KycStatus.fromDidit(""))
-                .isInstanceOf(DiditException.class);
+    void null_failsClearly() {
         assertThatThrownBy(() -> KycStatus.fromDidit(null))
                 .isInstanceOf(DiditException.class);
     }

@@ -11,9 +11,13 @@ import com.influencer.kyc.infra.didit.HostedKycWebhook;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -29,6 +33,7 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.TreeMap;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -152,6 +157,16 @@ class DiditWebhookRequestTest {
                 "In Review", "Resubmitted", "Abandoned", "Expired", "Kyc Expired"})
         void everyKnownDiditStatusIsAccepted(String diditStatus) throws Exception {
             sendSigned(envelope("sandbox", diditStatus)).andExpect(status().isNoContent());
+        }
+
+        @ParameterizedTest(name = "status ''{0}'' (khác hoa thường/khoảng trắng) → {1}")
+        @CsvSource(delimiter = '|', value = {"approved|APPROVED", "APPROVED|APPROVED", "' Declined '|DECLINED",
+                "KYC Expired|KYC_EXPIRED", "'kyc   expired'|KYC_EXPIRED", "'In<TAB>Review'|IN_REVIEW",
+                "'Kyc<NBSP>Expired'|KYC_EXPIRED"})
+        void diditStatusMatchingIgnoresCaseAndWhitespace(String raw, String expected) throws Exception {
+            String diditStatus = raw.replace("<TAB>", "\t").replace("<NBSP>", "\u00A0");
+            sendSigned(envelope("sandbox", diditStatus)).andExpect(status().isNoContent());
+            verify(sessions).update("sess-1", "sandbox", expected, Instant.ofEpochSecond(NOW - 5), null);
         }
 
         @Test
@@ -378,9 +393,46 @@ class DiditWebhookRequestTest {
             verifyNoInteractions(sessions);
         }
 
-        @ParameterizedTest(name = "status ''{0}'' → 400")
-        @ValueSource(strings = {"approved", "APPROVED", "Unknown", "", "   "})
-        void unknownDiditStatusIsBadRequest(String diditStatus) throws Exception {
+        @ParameterizedTest(name = "status lạ ''{0}'' → 503")
+        @ValueSource(strings = {"Unknown", "Pending Review", "Approvedd", "Kyc_Expired", "InReview"})
+        void unknownDiditStatusIsServiceUnavailableForRetryAndChangesNothing(String diditStatus) throws Exception {
+            sendSigned(envelope("sandbox", diditStatus)).andExpect(status().isServiceUnavailable());
+            verifyNoInteractions(sessions);
+        }
+
+        @Test
+        void liveApprovalInDifferentCaseStillRequiresDocumentHash() throws Exception {
+            mvc = build("live");
+            sendSigned(envelope("live", "approved")).andExpect(status().isServiceUnavailable());
+            verifyNoInteractions(sessions);
+            var node = envelope("live", " APPROVED ");
+            node.set("decision", JSON.readTree("{\"id_verifications\":[{\"document_number\":\"012345678901\"}]}"));
+            sendSigned(node).andExpect(status().isNoContent());
+            verify(sessions).update(eq("sess-1"), eq("live"), eq("APPROVED"), any(), matches("[0-9a-f]{64}"));
+        }
+
+        @Test
+        void unknownStatusIsCheckedBeforeEventTime() throws Exception {
+            var node = envelope("sandbox", "Brand New Status");
+            node.put("created_at", NOW + 10_000);
+            sendSigned(node).andExpect(status().isServiceUnavailable());
+            verifyNoInteractions(sessions);
+        }
+
+        @Test
+        @ExtendWith(OutputCaptureExtension.class)
+        void unknownStatusIsNotEchoedInLogOrResponse(CapturedOutput output) throws Exception {
+            String secretLooking = "Nguyen Van A 012345678901";
+            var result = sendSigned(envelope("sandbox", secretLooking))
+                    .andExpect(status().isServiceUnavailable()).andReturn();
+            assertThat(result.getResponse().getContentAsString()).doesNotContain(secretLooking);
+            assertThat(output.getAll()).contains("reason=unknown_status").doesNotContain(secretLooking)
+                    .doesNotContain("012345678901");
+        }
+
+        @ParameterizedTest(name = "status rỗng ''{0}'' → 400")
+        @ValueSource(strings = {"", "   ", "\t\n", "\u00A0", "\u2003"})
+        void blankStatusIsBadRequest(String diditStatus) throws Exception {
             sendSigned(envelope("sandbox", diditStatus)).andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.code").value("KYC_HTTP_400"));
             verifyNoInteractions(sessions);
@@ -390,13 +442,28 @@ class DiditWebhookRequestTest {
         void missingOrNonTextStatusIsBadRequestAndChangesNothing() throws Exception {
             var missing = envelope();
             missing.remove("status");
-            sendSigned(missing).andExpect(status().isBadRequest());
+            sendSigned(missing).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("KYC_HTTP_400"));
             var nullStatus = envelope();
             nullStatus.putNull("status");
-            sendSigned(nullStatus).andExpect(status().isBadRequest());
+            sendSigned(nullStatus).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("KYC_HTTP_400"));
             var objectStatus = envelope();
             objectStatus.putObject("status").put("value", "Approved");
-            sendSigned(objectStatus).andExpect(status().isBadRequest());
+            sendSigned(objectStatus).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("KYC_HTTP_400"));
+            var arrayStatus = envelope();
+            arrayStatus.putArray("status").add("Approved");
+            sendSigned(arrayStatus).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("KYC_HTTP_400"));
+            var numberStatus = envelope();
+            numberStatus.put("status", 1);
+            sendSigned(numberStatus).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("KYC_HTTP_400"));
+            var booleanStatus = envelope();
+            booleanStatus.put("status", true);
+            sendSigned(booleanStatus).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("KYC_HTTP_400"));
             verifyNoInteractions(sessions);
         }
     }

@@ -77,13 +77,22 @@ public class HostedKycWebhook implements HostedKycWebhookUseCase {
             log.warn("Didit webhook rejected environment={} stage=workflow httpStatus=401", properties.environment());
             throw new SecurityException("Unexpected Didit workflow");
         }
+        JsonNode statusNode = payload.path("status");
+        if (!statusNode.isTextual() || KycStatus.normalizeDidit(statusNode.asText()).isEmpty()) {
+            // Payload hỏng cấu trúc (thiếu status, null, sai kiểu, rỗng) → 400, không đổi trạng thái KYC.
+            log.warn("Didit webhook rejected environment={} stage=status reason=missing_or_invalid_type httpStatus=400",
+                    properties.environment());
+            throw new InvalidWebhookPayloadException("Didit webhook thiếu status hoặc status sai kiểu");
+        }
         String status;
         try {
-            status = KycStatus.fromDidit(payload.path("status").asText()).name();
+            status = KycStatus.fromDidit(statusNode.asText()).name();
         } catch (DiditException unknownStatus) {
-            // Đã ký hợp lệ nhưng status thiếu/lạ: dữ liệu đầu vào sai → 400, không đổi trạng thái KYC.
-            log.warn("Didit webhook rejected environment={} stage=status httpStatus=400", properties.environment());
-            throw new InvalidWebhookPayloadException(unknownStatus.getMessage());
+            // Đã ký hợp lệ nhưng status chưa nhận diện được (Didit có thể thêm giá trị mới):
+            // 503 để Didit gửi lại, không mất event KYC; không đổi trạng thái KYC nào.
+            log.warn("Didit webhook deferred environment={} reason=unknown_status statusLength={} httpStatus=503",
+                    properties.environment(), statusNode.asText().length());
+            throw new IllegalStateException("Unrecognized Didit status");
         }
         long eventTime = payload.path("created_at").asLong(-1);
         if (eventTime < 0 || eventTime > clock.instant().getEpochSecond() + 300) {
