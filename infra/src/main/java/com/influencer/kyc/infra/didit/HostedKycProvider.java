@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.ObjectWriter;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.influencer.kyc.core.application.port.out.HostedKycProviderPort;
 import com.influencer.kyc.core.domain.exception.HostedKycUnavailableException;
+import com.influencer.kyc.core.domain.model.DiditStatusMapper;
+import com.influencer.kyc.core.domain.model.KycStatus;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
@@ -227,20 +229,15 @@ public class HostedKycProvider implements HostedKycProviderPort {
             if (!reservationId.toString().equals(match.path("vendor_data").asText())) throw new IllegalStateException();
             String sessionId = match.path("session_id").asText();
             UUID.fromString(sessionId);
-            JsonNode remote = client.get().uri("/v3/session/{id}/decision/", sessionId).retrieve().body(JsonNode.class);
-            if (remote == null || !sessionId.equals(remote.path("session_id").asText())
-                    || !reservationId.toString().equals(remote.path("vendor_data").asText())
-                    || !properties.workflowId().equals(remote.path("workflow_id").asText())
-                    || (remote.hasNonNull("application_id") && !properties.applicationId().equals(remote.path("application_id").asText()))
-                    || (remote.hasNonNull("environment") && !properties.environment().equals(remote.path("environment").asText()))) {
-                throw new IllegalStateException();
-            }
+            JsonNode remote = decision(sessionId, reservationId);
             Instant expires = Instant.parse(remote.path("expires_at").asText());
-            String status = remote.path("status").asText().toUpperCase(java.util.Locale.ROOT).replace(' ', '_');
+            // Bộ so khớp chung với webhook/đối soát; status lạ → không khôi phục (503 cho client thử lại).
+            KycStatus mapped = DiditStatusMapper.tryMap(remote.path("status").asText())
+                    .orElseThrow(IllegalStateException::new);
+            String status = mapped.name();
             Set<String> active = Set.of("NOT_STARTED", "IN_PROGRESS", "AWAITING_USER", "RESUBMITTED");
-            Set<String> terminal = Set.of("APPROVED", "DECLINED", "IN_REVIEW", "EXPIRED", "ABANDONED", "KYC_EXPIRED");
-            if (!active.contains(status) && !terminal.contains(status)) throw new IllegalStateException();
-            // Recovery only restores the link. Final decisions must still come from a validated webhook.
+            // Recovery only restores the link. Final decisions come from a validated webhook
+            // or the daily reconciliation job (HostedKycReconciliationService), never from here.
             boolean expiredActiveLink = active.contains(status) && !expires.isAfter(clock.instant());
             String url = active.contains(status) && !expiredActiveLink ? verificationUrl(remote.path("session_url").asText()) : null;
             String restoredStatus = expiredActiveLink ? "EXPIRED"
@@ -255,6 +252,38 @@ public class HostedKycProvider implements HostedKycProviderPort {
             int status = failure instanceof RestClientResponseException http ? http.getStatusCode().value() : 0;
             log.warn("Didit recovery failed environment={} reservation={} httpStatus={} failureType={} rejectedFields={}",
                     properties.environment(), reservationId, status, failure.getClass().getSimpleName(), rejectedFields(failure));
+            throw new HostedKycUnavailableException();
+        }
+    }
+
+    /** GET /v3/session/{id}/decision/ + kiểm session/vendor_data/workflow/application/environment khớp cấu hình. */
+    private JsonNode decision(String sessionId, UUID reservationId) {
+        JsonNode remote = client.get().uri("/v3/session/{id}/decision/", sessionId).retrieve().body(JsonNode.class);
+        if (remote == null || !sessionId.equals(remote.path("session_id").asText())
+                || !reservationId.toString().equals(remote.path("vendor_data").asText())
+                || !properties.workflowId().equals(remote.path("workflow_id").asText())
+                || (remote.hasNonNull("application_id") && !properties.applicationId().equals(remote.path("application_id").asText()))
+                || (remote.hasNonNull("environment") && !properties.environment().equals(remote.path("environment").asText()))) {
+            throw new IllegalStateException();
+        }
+        return remote;
+    }
+
+    @Override
+    public RemoteDecision fetchDecision(String sessionId, UUID reservationId) {
+        try {
+            UUID.fromString(sessionId);
+            JsonNode remote = decision(sessionId, reservationId);
+            JsonNode idv = remote.path("id_verifications").path(0);
+            if (idv.isMissingNode()) idv = remote.path("decision").path("id_verifications").path(0);
+            String documentNumber = idv.path("document_number").isTextual() ? idv.path("document_number").asText() : null;
+            return new RemoteDecision(sessionId, remote.path("status").isTextual() ? remote.path("status").asText() : null,
+                    documentNumber);
+        } catch (RuntimeException failure) {
+            // Không log body/URL: phản hồi Didit có thể chứa dữ liệu cá nhân.
+            int status = failure instanceof RestClientResponseException http ? http.getStatusCode().value() : 0;
+            log.warn("Didit decision lookup failed environment={} session={} httpStatus={} failureType={}",
+                    properties.environment(), sessionId, status, failure.getClass().getSimpleName());
             throw new HostedKycUnavailableException();
         }
     }

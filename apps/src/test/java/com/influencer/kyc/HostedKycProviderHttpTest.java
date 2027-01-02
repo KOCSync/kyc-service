@@ -2,6 +2,7 @@ package com.influencer.kyc;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.influencer.kyc.core.domain.exception.HostedKycUnavailableException;
 import com.influencer.kyc.infra.didit.DiditProperties;
 import com.influencer.kyc.infra.didit.HostedKycProperties;
 import com.influencer.kyc.infra.didit.HostedKycProvider;
@@ -186,6 +187,63 @@ class HostedKycProviderHttpTest {
         assertThat(recovered.status()).isEqualTo("AWAITING_WEBHOOK");
         assertThat(recovered.url()).isNull();
         assertThat(postCount.get()).isZero();
+    }
+
+    @Test
+    void recoveryMatchesStatusWithSharedMapperIgnoringCaseAndWhitespace() {
+        UUID reservation = UUID.randomUUID();
+        found(reservation);
+        decisionResponse.set(decisionResponse.get().replace("\"In Progress\"", "\"  AWAITING   user \""));
+        assertThat(provider.recover(reservation).status()).isEqualTo("AWAITING_USER");
+        decisionResponse.set(decisionResponse.get().replace("\"  AWAITING   user \"", "\"KYC Expired\""));
+        assertThat(provider.recover(reservation).status()).isEqualTo("KYC_EXPIRED");
+    }
+
+    @Test
+    void recoveryWithUnknownStatusFailsWithoutCreatingAnotherSession() {
+        UUID reservation = UUID.randomUUID();
+        found(reservation);
+        decisionResponse.set(decisionResponse.get().replace("In Progress", "Pending Something"));
+        assertThatThrownBy(() -> provider.recover(reservation)).isInstanceOf(IllegalStateException.class);
+        assertThat(postCount.get()).isZero();
+    }
+
+    @Test
+    void fetchDecisionReturnsRawStatusAndDocumentNumberForReconciliation() {
+        UUID reservation = UUID.randomUUID();
+        found(reservation);
+        decisionResponse.set(decisionResponse.get().replace("\"status\":\"In Progress\"",
+                "\"status\":\"Approved\",\"id_verifications\":[{\"document_number\":\"012345678901\"}]"));
+        var remote = provider.fetchDecision(responseSessionId, reservation);
+        assertThat(remote.sessionId()).isEqualTo(responseSessionId);
+        assertThat(remote.status()).isEqualTo("Approved");
+        assertThat(remote.documentNumber()).isEqualTo("012345678901");
+        assertThat(remote.toString()).doesNotContain("012345678901");
+        assertThat(postCount.get()).isZero();
+    }
+
+    @Test
+    void fetchDecisionReadsNestedDecisionDocumentNumberAndToleratesMissingStatus() {
+        UUID reservation = UUID.randomUUID();
+        found(reservation);
+        decisionResponse.set(decisionResponse.get().replace("\"status\":\"In Progress\",",
+                "\"decision\":{\"id_verifications\":[{\"document_number\":\"C0123\"}]},"));
+        var remote = provider.fetchDecision(responseSessionId, reservation);
+        assertThat(remote.status()).isNull();
+        assertThat(remote.documentNumber()).isEqualTo("C0123");
+    }
+
+    @Test
+    void fetchDecisionRejectsMismatchedVendorWorkflowOrInvalidSessionId() {
+        UUID reservation = UUID.randomUUID();
+        found(reservation);
+        assertThatThrownBy(() -> provider.fetchDecision(responseSessionId, UUID.randomUUID()))
+                .isInstanceOf(HostedKycUnavailableException.class);
+        decisionResponse.set(decisionResponse.get().replace("synthetic-workflow", "other-workflow"));
+        assertThatThrownBy(() -> provider.fetchDecision(responseSessionId, reservation))
+                .isInstanceOf(HostedKycUnavailableException.class);
+        assertThatThrownBy(() -> provider.fetchDecision("not-a-uuid", reservation))
+                .isInstanceOf(HostedKycUnavailableException.class);
     }
 
     @Test

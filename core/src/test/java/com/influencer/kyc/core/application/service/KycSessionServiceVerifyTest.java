@@ -137,6 +137,30 @@ class KycSessionServiceVerifyTest {
     }
 
     @Test
+    void featureStatusesMatchIgnoringCaseAndWhitespace_viaSharedMapper() {
+        didit.idvStatus = " APPROVED ";
+        didit.livenessStatus = " APPROVED ";
+        didit.faceStatus = "Approved\u00A0";
+        verify();
+        assertThat(verification.getStatus()).isEqualTo(KycStatus.APPROVED);
+    }
+
+    @Test
+    void lowercaseDeclinedIdv_declinesWithoutFaceMatch() {
+        didit.idvStatus = "declined";
+        verify();
+        assertThat(verification.getStatus()).isEqualTo(KycStatus.DECLINED);
+        assertThat(didit.faceCalls).isZero();
+    }
+
+    @Test
+    void unknownFaceMatchStatus_throwsDiditException_notApproved() {
+        didit.faceStatus = "Pending";
+        assertThatThrownBy(this::verify).isInstanceOf(DiditException.class);
+        assertThat(verification.getStatus()).isEqualTo(KycStatus.IN_PROGRESS);
+    }
+
+    @Test
     void unknownIdvStatus_throwsDiditException_statusUnchanged() {
         didit.idvStatus = "In Review"; // không hỗ trợ trong verify đồng bộ -> fail rõ
 

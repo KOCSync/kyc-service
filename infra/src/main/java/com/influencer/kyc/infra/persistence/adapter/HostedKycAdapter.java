@@ -5,6 +5,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -23,6 +24,34 @@ public class HostedKycAdapter implements HostedKycPort {
                 row.getTimestamp("expires_at") == null ? null : row.getTimestamp("expires_at").toInstant(),
                 row.getString("document_hash")),
                 kocId, environment).stream().findFirst();
+    }
+
+    private static Session map(java.sql.ResultSet row) throws java.sql.SQLException {
+        return new Session(row.getObject("koc_id", UUID.class),
+                row.getObject("reservation_id", UUID.class), row.getString("environment"),
+                row.getString("session_id"), row.getString("verification_url"), row.getString("status"),
+                row.getTimestamp("expires_at") == null ? null : row.getTimestamp("expires_at").toInstant(),
+                row.getString("document_hash"));
+    }
+
+    @Override
+    public List<Session> findStuck(String environment, Instant stuckBefore, int limit) {
+        // Mốc "event cuối" = last_event_at, chưa có event thì created_at. Phiên đã đối soát sau mốc kẹt bị bỏ qua.
+        return jdbc.query("""
+                SELECT * FROM hosted_kyc_sessions
+                WHERE environment=? AND session_id IS NOT NULL
+                  AND status IN ('NOT_STARTED','IN_PROGRESS','AWAITING_USER','RESUBMITTED','IN_REVIEW','AWAITING_WEBHOOK')
+                  AND COALESCE(last_event_at, created_at) < ?
+                  AND (last_reconciled_at IS NULL OR last_reconciled_at < ?)
+                ORDER BY last_reconciled_at NULLS FIRST, COALESCE(last_event_at, created_at)
+                LIMIT ?
+                """, (row, number) -> map(row), environment, Timestamp.from(stuckBefore), Timestamp.from(stuckBefore), limit);
+    }
+
+    @Override
+    public void markReconciled(String sessionId, String environment, Instant reconciledAt) {
+        jdbc.update("UPDATE hosted_kyc_sessions SET last_reconciled_at=? WHERE session_id=? AND environment=?",
+                Timestamp.from(reconciledAt), sessionId, environment);
     }
 
     @Override

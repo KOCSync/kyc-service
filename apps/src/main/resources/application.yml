@@ -45,6 +45,14 @@ app:
       webhook-secret: ${DIDIT_WEBHOOK_SECRET:}
       document-hmac-key: ${KYC_DOCUMENT_HMAC_KEY:}
       callback-url: ${DIDIT_CALLBACK_URL:https://ko-sync.io.vn/kyc/complete}
+      # Đối soát hằng ngày phiên KYC kẹt ở trạng thái chờ (Didit hết lượt gửi lại webhook).
+      # Chỉ chạy khi hosted.enabled=true. Cron Spring 6 trường; stuck-after dạng ISO-8601/Duration.
+      reconciliation:
+        enabled: ${DIDIT_RECONCILIATION_ENABLED:true}
+        cron: ${DIDIT_RECONCILIATION_CRON:0 0 3 * * *}
+        zone: ${DIDIT_RECONCILIATION_ZONE:Asia/Ho_Chi_Minh}
+        stuck-after: ${DIDIT_RECONCILIATION_STUCK_AFTER:24h}
+        batch-size: ${DIDIT_RECONCILIATION_BATCH_SIZE:50}
   internal:
     secret: ${KYC_INTERNAL_SECRET:}
   kyc:

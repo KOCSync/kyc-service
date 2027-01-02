@@ -14,6 +14,7 @@ import com.influencer.kyc.core.application.port.out.TaxIdHashPort;
 import com.influencer.kyc.core.domain.exception.DiditException;
 import com.influencer.kyc.core.domain.exception.KycAlreadyCompletedException;
 import com.influencer.kyc.core.domain.model.KycAuditEventType;
+import com.influencer.kyc.core.domain.model.DiditStatusMapper;
 import com.influencer.kyc.core.domain.model.KycAuditLog;
 import com.influencer.kyc.core.domain.model.KycStatus;
 import com.influencer.kyc.core.domain.model.KycVerification;
@@ -39,6 +40,7 @@ import java.util.UUID;
  */
 public class KycSessionService implements ManageKycSessionUseCase, GetKycQuery {
 
+    /** Giá trị gộp snapshot (đi qua DiditStatusMapper như mọi status Didit khác). */
     private static final String APPROVED = "Approved";
     private static final String DECLINED = "Declined";
     private static final String FEATURE_IDV = "id_verifications";
@@ -121,11 +123,8 @@ public class KycSessionService implements ManageKycSessionUseCase, GetKycQuery {
     private DecisionSnapshot callDidit(KycVerification verification, UUID actorId, UUID kocId,
                                        byte[] front, byte[] back, byte[] selfie, Instant now) {
         IdVerificationResult idv = didit.verifyIdDocument(front, back);
-        String idvStatus = idv.status();
-        if (!APPROVED.equals(idvStatus) && !DECLINED.equals(idvStatus)) {
-            throw new DiditException(
-                    "id-verification trả trạng thái không hỗ trợ trong verify đồng bộ: " + idvStatus);
-        }
+        KycStatus idvMapped = decidedOrThrow(idv.status(), "id-verification");
+        String idvStatus = idvMapped == KycStatus.APPROVED ? APPROVED : DECLINED;
 
         List<FeatureOutcome> features = new ArrayList<>();
         features.add(new FeatureOutcome(FEATURE_IDV, idvStatus, null, null));
@@ -150,27 +149,34 @@ public class KycSessionService implements ManageKycSessionUseCase, GetKycQuery {
                     "{\"reason\":\"face_reference_not_detected\"}", now));
         } else {
             FaceMatchResult liveness = didit.checkLiveness(selfie);
-            if (!APPROVED.equals(liveness.status()) && !DECLINED.equals(liveness.status())) {
-                throw new DiditException("Liveness chưa có kết quả xác minh hợp lệ");
-            }
+            KycStatus livenessMapped = decidedOrThrow(liveness.status(), "liveness");
             features.add(new FeatureOutcome("passive_liveness", liveness.status(),
                     liveness.score() == null ? null : liveness.score().intValue(), null));
-            if (!APPROVED.equals(liveness.status())) {
+            if (livenessMapped != KycStatus.APPROVED) {
                 return new DecisionSnapshot(DECLINED, features, idv.documentNumber());
             }
             FaceMatchResult fm = didit.matchFace(selfie, refBase64);
-            if (!APPROVED.equals(fm.status()) && !DECLINED.equals(fm.status())) {
-                throw new DiditException(
-                        "face-match trả trạng thái không hỗ trợ trong verify đồng bộ: " + fm.status());
-            }
+            KycStatus faceMapped = decidedOrThrow(fm.status(), "face-match");
             features.add(new FeatureOutcome(
                     FEATURE_FACE, fm.status(),
                     fm.score() == null ? null : fm.score().intValue(), null));
-            faceApproved = APPROVED.equals(fm.status());
+            faceApproved = faceMapped == KycStatus.APPROVED;
         }
 
         String overall = APPROVED.equals(idvStatus) && faceApproved ? APPROVED : DECLINED;
         return new DecisionSnapshot(overall, features, idv.documentNumber());
+    }
+
+    /**
+     * Verify đồng bộ chỉ nhận kết quả đã quyết (Approved/Declined) — so khớp qua
+     * DiditStatusMapper (không phân biệt hoa thường/khoảng trắng); status khác/lạ → DiditException.
+     */
+    private static KycStatus decidedOrThrow(String diditStatus, String feature) {
+        KycStatus mapped = DiditStatusMapper.tryMap(diditStatus).orElse(null);
+        if (mapped != KycStatus.APPROVED && mapped != KycStatus.DECLINED) {
+            throw new DiditException(feature + " chưa có kết quả xác minh hợp lệ trong verify đồng bộ");
+        }
+        return mapped;
     }
 
     @Override
@@ -186,7 +192,7 @@ public class KycSessionService implements ManageKycSessionUseCase, GetKycQuery {
     /** Áp snapshot vào phiên: terminal → decisionSummary; mid-flow → status. */
     private static KycStatus applySnapshot(KycVerification verification, DecisionSnapshot decision,
                                            String eventId, Instant now) {
-        KycStatus mapped = KycStatus.fromDidit(decision.diditStatus());
+        KycStatus mapped = DiditStatusMapper.map(decision.diditStatus());
         if (mapped.isTerminal()) {
             verification.applyDecision(mapped, buildSummary(decision.features()), eventId, now);
         } else {
