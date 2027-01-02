@@ -114,7 +114,8 @@ public class DiditClientAdapter implements DiditGatewayPort {
             }),
                 "passive-liveness/").path("liveness");
         String status = textOrNull(result, "status");
-        if (!"Approved".equals(status) && !"Declined".equals(status)) {
+        // Chỉ kiểm có status; Approved/Declined do KycSessionService quyết qua DiditStatusMapper.
+        if (status == null) {
             throw new DiditException("Liveness không trả kết quả xác minh hợp lệ");
         }
         return new FaceMatchResult(status, doubleOrNull(result, "score"), warnings(result));

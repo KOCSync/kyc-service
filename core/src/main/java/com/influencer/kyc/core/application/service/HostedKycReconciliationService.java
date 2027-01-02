@@ -26,7 +26,7 @@ import java.util.Optional;
 public class HostedKycReconciliationService {
 
     /** Lý do không xử lý được — giá trị cố định, an toàn để log/tag metric. */
-    public enum FailureReason { PROVIDER_UNAVAILABLE, UNKNOWN_STATUS, MISSING_DOCUMENT_NUMBER, SESSION_NOT_FOUND }
+    public enum FailureReason { PROVIDER_UNAVAILABLE, UNKNOWN_STATUS, MISSING_DOCUMENT_NUMBER, SESSION_NOT_FOUND, INTERNAL_ERROR }
 
     public record Failure(String sessionId, String localStatus, FailureReason reason) {
     }
@@ -79,9 +79,17 @@ public class HostedKycReconciliationService {
             } catch (ReconcileFailure f) {
                 changed = false;
                 failure = Optional.of(f.reason);
+            } catch (RuntimeException unexpected) {
+                // Lỗi DB/không lường trước ở 1 phiên không được làm dừng cả lượt.
+                changed = false;
+                failure = Optional.of(FailureReason.INTERNAL_ERROR);
             }
             // Ghi mốc cả khi lỗi: xoay vòng sang phiên khác, lần sau (qua ngưỡng) thử lại và cảnh báo lại.
-            sessions.markReconciled(session.sessionId(), environment, now);
+            try {
+                sessions.markReconciled(session.sessionId(), environment, now);
+            } catch (RuntimeException markFailed) {
+                if (failure.isEmpty()) failure = Optional.of(FailureReason.INTERNAL_ERROR);
+            }
             if (failure.isPresent()) {
                 failures.add(new Failure(session.sessionId(), session.status(), failure.get()));
             } else if (changed) {

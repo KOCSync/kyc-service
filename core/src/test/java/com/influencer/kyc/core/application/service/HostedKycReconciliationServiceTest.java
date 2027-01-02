@@ -168,6 +168,20 @@ class HostedKycReconciliationServiceTest {
     }
 
     @Test
+    void databaseErrorOnOneSessionIsReportedAndRunContinues() {
+        String broken = stuck("IN_REVIEW");
+        String ok = stuck("IN_REVIEW");
+        provider.remote.put(broken, "Approved");
+        provider.remote.put(ok, "Declined");
+        sessions.throwOnUpdateFor = broken;
+        var summary = service("sandbox").reconcile(STUCK, 10);
+        assertThat(summary.updated()).isEqualTo(1);
+        assertThat(summary.failures()).extracting(HostedKycReconciliationService.Failure::reason)
+                .containsExactly(FailureReason.INTERNAL_ERROR);
+        assertThat(sessions.reconciled).containsExactlyInAnyOrder(broken, ok);
+    }
+
+    @Test
     void nothingStuckIsANoOp() {
         var summary = service("sandbox").reconcile(STUCK, 10);
         assertThat(summary.scanned()).isZero();
@@ -211,6 +225,7 @@ class HostedKycReconciliationServiceTest {
         final List<String> updates = new ArrayList<>();
         final List<String> reconciled = new ArrayList<>();
         boolean updateResult = true;
+        String throwOnUpdateFor;
         Instant lastStuckBefore;
         int lastLimit;
 
@@ -226,6 +241,7 @@ class HostedKycReconciliationServiceTest {
             reconciledAt.put(sessionId, at);
         }
         @Override public boolean update(String sessionId, String environment, String status, Instant eventTime, String documentHash) {
+            if (sessionId.equals(throwOnUpdateFor)) throw new IllegalStateException("db down (test)");
             updates.add(sessionId + "|" + status + "|" + eventTime + "|" + documentHash);
             return updateResult;
         }

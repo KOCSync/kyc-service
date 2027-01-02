@@ -139,7 +139,7 @@ class KycSessionServiceVerifyTest {
     @Test
     void featureStatusesMatchIgnoringCaseAndWhitespace_viaSharedMapper() {
         didit.idvStatus = " APPROVED ";
-        didit.livenessStatus = "approved";
+        didit.livenessStatus = " APPROVED ";
         didit.faceStatus = "Approved\u00A0";
         verify();
         assertThat(verification.getStatus()).isEqualTo(KycStatus.APPROVED);
