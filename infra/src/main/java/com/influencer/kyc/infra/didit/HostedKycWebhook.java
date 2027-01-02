@@ -4,9 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.influencer.kyc.core.application.port.out.HostedKycPort;
 import com.influencer.kyc.core.application.port.in.HostedKycWebhookUseCase;
-import com.influencer.kyc.core.domain.exception.DiditException;
 import com.influencer.kyc.core.domain.exception.InvalidWebhookPayloadException;
-import com.influencer.kyc.core.domain.model.KycStatus;
+import com.influencer.kyc.core.domain.model.DiditStatusMapper;
 import com.influencer.kyc.core.domain.util.DocumentHash;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
@@ -78,22 +77,21 @@ public class HostedKycWebhook implements HostedKycWebhookUseCase {
             throw new SecurityException("Unexpected Didit workflow");
         }
         JsonNode statusNode = payload.path("status");
-        if (!statusNode.isTextual() || KycStatus.normalizeDidit(statusNode.asText()).isEmpty()) {
+        if (!statusNode.isTextual() || DiditStatusMapper.isBlank(statusNode.asText())) {
             // Payload hỏng cấu trúc (thiếu status, null, sai kiểu, rỗng) → 400, không đổi trạng thái KYC.
             log.warn("Didit webhook rejected environment={} stage=status reason=missing_or_invalid_type httpStatus=400",
                     properties.environment());
             throw new InvalidWebhookPayloadException("Didit webhook thiếu status hoặc status sai kiểu");
         }
-        String status;
-        try {
-            status = KycStatus.fromDidit(statusNode.asText()).name();
-        } catch (DiditException unknownStatus) {
+        var mapped = DiditStatusMapper.tryMap(statusNode.asText());
+        if (mapped.isEmpty()) {
             // Đã ký hợp lệ nhưng status chưa nhận diện được (Didit có thể thêm giá trị mới):
             // 503 để Didit gửi lại, không mất event KYC; không đổi trạng thái KYC nào.
             log.warn("Didit webhook deferred environment={} reason=unknown_status statusLength={} httpStatus=503",
                     properties.environment(), statusNode.asText().length());
             throw new IllegalStateException("Unrecognized Didit status");
         }
+        String status = mapped.get().name();
         long eventTime = payload.path("created_at").asLong(-1);
         if (eventTime < 0 || eventTime > clock.instant().getEpochSecond() + 300) {
             throw new SecurityException("Invalid Didit event time");

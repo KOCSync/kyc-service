@@ -31,4 +31,14 @@ public interface HostedKycPort {
     void attach(UUID reservationId, String sessionId, String url, Instant expiresAt);
     void attachRecovered(UUID reservationId, HostedKycProviderPort.Created recovered);
     boolean update(String sessionId, String environment, String status, Instant eventTime, String documentHash);
+
+    /**
+     * Phiên đã có session_id, đang ở trạng thái chờ (NOT_STARTED, IN_PROGRESS, AWAITING_USER, RESUBMITTED,
+     * IN_REVIEW, AWAITING_WEBHOOK), không có event mới từ trước {@code stuckBefore} và chưa được đối soát
+     * từ sau {@code stuckBefore}. Cũ nhất trước, tối đa {@code limit} phiên.
+     */
+    java.util.List<Session> findStuck(String environment, Instant stuckBefore, int limit);
+
+    /** Ghi mốc đã đối soát để lần chạy sau (trong cùng ngưỡng) bỏ qua phiên này — idempotent. */
+    void markReconciled(String sessionId, String environment, Instant reconciledAt);
 }

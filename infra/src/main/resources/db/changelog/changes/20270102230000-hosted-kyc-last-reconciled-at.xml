@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="20270102230000-hosted-kyc-last-reconciled-at" author="PhamPhucThien">
+        <preConditions onFail="MARK_RAN">
+            <not><columnExists tableName="hosted_kyc_sessions" columnName="last_reconciled_at"/></not>
+        </preConditions>
+        <comment>Mốc job đối soát Didit hằng ngày đã kiểm phiên (idempotent, xoay vòng batch)</comment>
+        <sql>
+            ALTER TABLE hosted_kyc_sessions ADD last_reconciled_at timestamptz;
+        </sql>
+        <rollback><sql>ALTER TABLE hosted_kyc_sessions DROP COLUMN last_reconciled_at;</sql></rollback>
+    </changeSet>
+</databaseChangeLog>

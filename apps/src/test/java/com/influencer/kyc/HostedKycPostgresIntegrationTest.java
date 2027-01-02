@@ -5,6 +5,7 @@ import com.influencer.kyc.api.web.DiditWebhookController;
 import com.influencer.kyc.api.web.InternalKycController;
 import com.influencer.kyc.api.web.error.GlobalExceptionHandler;
 import com.influencer.kyc.core.application.port.in.HostedKycWebhookUseCase;
+import com.influencer.kyc.core.application.port.out.HostedKycPort;
 import com.influencer.kyc.core.application.port.out.HostedKycProviderPort;
 import com.influencer.kyc.core.application.service.HostedKycService;
 import com.influencer.kyc.infra.didit.HostedKycProperties;
@@ -64,7 +65,8 @@ class HostedKycPostgresIntegrationTest {
         jdbc = new JdbcTemplate(data);
         for (String migration : List.of("20261202000100-hosted-kyc-sessions.xml",
                 "20261202000200-retired-hosted-kyc-sessions.xml",
-                "20261202000300-hosted-kyc-creation-recovery.xml")) {
+                "20261202000300-hosted-kyc-creation-recovery.xml",
+                "20270102230000-hosted-kyc-last-reconciled-at.xml")) {
             try (var migrationRunner = new Liquibase("db/changelog/changes/" + migration,
                     new ClassLoaderResourceAccessor(), new JdbcConnection(data.getConnection()))) {
                 migrationRunner.update(new Contexts());
@@ -361,6 +363,73 @@ class HostedKycPostgresIntegrationTest {
         byte[] body = payload(session.sessionId(), "sandbox", "Approved", NOW.getEpochSecond());
         deliver(body, sign(body), NOW.getEpochSecond(), 204);
         assertThat(sessions.find(koc, "sandbox").orElseThrow().effectiveStatus()).isEqualTo("SANDBOX_APPROVED");
+    }
+
+    private String attached(String status, Instant createdAt) {
+        UUID koc = UUID.randomUUID();
+        UUID reservation = UUID.randomUUID();
+        String sessionId = UUID.randomUUID().toString();
+        assertThat(sessions.reserve(koc, reservation, "sandbox", createdAt)).isTrue();
+        sessions.attach(reservation, sessionId, "https://verify.didit.me/session/synthetic", NOW.plusSeconds(86400));
+        jdbc.update("UPDATE hosted_kyc_sessions SET status=? WHERE session_id=?", status, sessionId);
+        return sessionId;
+    }
+
+    @Test
+    void findStuckSelectsOnlyOldWaitingSessionsOfTheEnvironmentAndSkipsRecentlyReconciled() {
+        jdbc.update("DELETE FROM hosted_kyc_sessions");
+        Instant old = NOW.minusSeconds(2 * 86400);
+        String review = attached("IN_REVIEW", old);
+        String awaiting = attached("AWAITING_WEBHOOK", old.plusSeconds(60));
+        attached("APPROVED", old);                       // đã quyết → không đối soát
+        attached("IN_PROGRESS", NOW.minusSeconds(3600));  // chưa quá ngưỡng
+        String withRecentEvent = attached("IN_PROGRESS", old);
+        jdbc.update("UPDATE hosted_kyc_sessions SET last_event_at=? WHERE session_id=?",
+                java.sql.Timestamp.from(NOW.minusSeconds(600)), withRecentEvent);
+        UUID liveReservation = UUID.randomUUID();
+        sessions.reserve(UUID.randomUUID(), liveReservation, "live", old);
+        sessions.attach(liveReservation, UUID.randomUUID().toString(), "https://verify.didit.me/session/l", NOW.plusSeconds(60));
+        sessions.reserve(UUID.randomUUID(), UUID.randomUUID(), "sandbox", old); // CREATING, chưa có session_id
+
+        Instant stuckBefore = NOW.minusSeconds(86400);
+        assertThat(sessions.findStuck("sandbox", stuckBefore, 10)).extracting(HostedKycPort.Session::sessionId)
+                .containsExactly(review, awaiting);
+        assertThat(sessions.findStuck("sandbox", stuckBefore, 1)).hasSize(1);
+
+        sessions.markReconciled(review, "sandbox", NOW);
+        assertThat(sessions.findStuck("sandbox", stuckBefore, 10)).extracting(HostedKycPort.Session::sessionId)
+                .containsExactly(awaiting);
+        // Qua ngưỡng kể từ lần đối soát trước → được kiểm lại (cảnh báo lặp hằng ngày nếu vẫn lỗi).
+        assertThat(sessions.findStuck("sandbox", NOW.plusSeconds(60), 10)).extracting(HostedKycPort.Session::sessionId)
+                .contains(review, awaiting);
+    }
+
+    @Test
+    void reconciliationAppliesRemoteDecisionThroughMonotonicUpdate() {
+        jdbc.update("DELETE FROM hosted_kyc_sessions");
+        String sessionId = attached("IN_REVIEW", NOW.minusSeconds(2 * 86400));
+        var remoteProvider = mock(HostedKycProviderPort.class);
+        when(remoteProvider.fetchDecision(eq(sessionId), any()))
+                .thenReturn(new HostedKycProviderPort.RemoteDecision(sessionId, "approved", null));
+        var reconciliation = new com.influencer.kyc.core.application.service.HostedKycReconciliationService(
+                sessions, remoteProvider, "sandbox", "", clock);
+        var summary = reconciliation.reconcile(java.time.Duration.ofHours(24), 50);
+        assertThat(summary.updated()).isEqualTo(1);
+        var row = jdbc.queryForMap("SELECT status,verification_url,last_reconciled_at FROM hosted_kyc_sessions WHERE session_id=?", sessionId);
+        assertThat(row).containsEntry("status", "APPROVED").containsEntry("verification_url", null);
+        assertThat(row.get("last_reconciled_at")).isNotNull();
+        assertThat(reconciliation.reconcile(java.time.Duration.ofHours(24), 50).scanned()).isZero();
+    }
+
+    @Test
+    void advisoryLockAllowsOnlyOneHolder() throws Exception {
+        var data = new DriverManagerDataSource(System.getenv("KYC_TEST_POSTGRES_URL") + "?currentSchema=" + schema, "kyc_e2e", "");
+        var lock = new com.influencer.kyc.infra.persistence.lock.PostgresAdvisoryJobLock(data);
+        long key = new java.util.Random().nextLong();
+        var inner = new java.util.concurrent.atomic.AtomicBoolean(true);
+        assertThat(lock.runExclusively(key, () -> inner.set(lock.runExclusively(key, () -> { })))).isTrue();
+        assertThat(inner.get()).isFalse();
+        assertThat(lock.runExclusively(key, () -> { })).isTrue(); // đã nhả khoá
     }
 
     private String sign(byte[] body) throws Exception {
