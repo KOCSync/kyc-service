@@ -116,6 +116,30 @@ class DiditWebhookRequestTest {
         return sendSigned(bytes(node));
     }
 
+    /**
+     * Converter MVC chặt (StrictJsonMvcConfig: số/boolean → String bị từ chối) không ảnh hưởng webhook Didit:
+     * controller đọc body thô, payload thật có timestamp/created_at dạng số vẫn được nhận.
+     */
+    @Test
+    void converterMvcChatKhongAnhHuongWebhookDidit() throws Exception {
+        var handler = new HostedKycWebhook(new HostedKycProperties(true, "sandbox", "app-test", "wf-test",
+                SECRET, "https://callback.example.test", DOC_KEY), sessions, JSON,
+                Clock.fixed(Instant.ofEpochSecond(NOW), ZoneOffset.UTC));
+        var beans = new StaticListableBeanFactory();
+        beans.addBean("webhook", handler);
+        java.util.List<org.springframework.http.converter.HttpMessageConverter<?>> converters =
+                new java.util.ArrayList<>(java.util.List.of(
+                        new org.springframework.http.converter.json.MappingJackson2HttpMessageConverter(JSON)));
+        new com.influencer.kyc.api.web.StrictJsonMvcConfig().extendMessageConverters(converters);
+        mvc = MockMvcBuilders.standaloneSetup(new DiditWebhookController(
+                        beans.getBeanProvider(HostedKycWebhookUseCase.class)))
+                .setMessageConverters(converters.toArray(new org.springframework.http.converter.HttpMessageConverter<?>[0]))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+
+        sendSigned(envelope()).andExpect(status().isNoContent());
+        verify(sessions).update("sess-1", "sandbox", "APPROVED", Instant.ofEpochSecond(NOW - 5), null);
+    }
+
     // ---------------------------------------------------------------- happy
     @Nested
     class Happy {
